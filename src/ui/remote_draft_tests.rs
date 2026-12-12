@@ -55,9 +55,20 @@ fn remote_draft(
     chat: ChatId,
     text: Option<&str>,
 ) {
+    remote_draft_at(app, vcx, chat, text, 1_700_000_000);
+}
+
+/// [`remote_draft`] stamped `date`.
+fn remote_draft_at(
+    app: &Entity<QuillApp>,
+    vcx: &mut VisualTestContext,
+    chat: ChatId,
+    text: Option<&str>,
+    date: i64,
+) {
     let draft = text.map_or("null".to_string(), |text| {
         format!(
-            r#"{{"@type":"draftMessage","reply_to":null,"date":1700000000,"content":{{"@type":"draftMessageContentText","text":{{"@type":"formattedText","text":"{text}","entities":[]}},"link_preview_options":null}},"effect_id":"0","suggested_post_info":null}}"#
+            r#"{{"@type":"draftMessage","reply_to":null,"date":{date},"content":{{"@type":"draftMessageContentText","text":{{"@type":"formattedText","text":"{text}","entities":[]}},"link_preview_options":null}},"effect_id":"0","suggested_post_info":null}}"#
         )
     });
     let json = format!(
@@ -173,4 +184,60 @@ fn a_draft_for_another_chat_leaves_the_composer_alone(cx: &mut TestAppContext) {
         stored_draft(&app, vcx, other).as_deref(),
         Some("for the other chat")
     );
+}
+
+/// #1583: TDLib reports Quill's own draft save back, in its own spelling,
+/// before it answers the save, and the server's copy comes back after,
+/// with trailing spaces cut. Neither touches the composer: the text and
+/// the caret stay where the user is typing. A draft from another client
+/// that says something else still fills it.
+#[gpui_kit::test]
+fn a_save_coming_back_keeps_the_text_and_the_caret(cx: &mut TestAppContext) {
+    let (app, mut vcx) = new_app(cx);
+    let vcx = &mut vcx;
+    vcx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            // Opening the chat fills the field from its slot, as a live
+            // chat open does.
+            app.restore_open_draft(window, cx);
+            app.composer.update(cx, |input, cx| input.focus(window, cx));
+        });
+    });
+    vcx.simulate_input("hola mundo ");
+    let caret = |app: &Entity<QuillApp>, vcx: &mut VisualTestContext| {
+        app.read_with(vcx, |app, cx| app.composer.read(cx).selected_range())
+    };
+    let typed_end = "hola mundo ".len();
+    assert_eq!(caret(&app, vcx), typed_end..typed_end);
+
+    // TDLib's report of the save, before its answer.
+    let save = quill::ids::RequestId(77);
+    app.update(vcx, |app, _| {
+        if let Some(session) = app.demo_session.as_mut() {
+            session.note_draft_save(save, OPEN, Default::default());
+        }
+    });
+    remote_draft(&app, vcx, OPEN, Some("hola\\tmundo "));
+    assert_eq!(composer_text(&app, vcx), "hola mundo ");
+    assert_eq!(caret(&app, vcx), typed_end..typed_end);
+
+    // Answered; the server's copy comes back without the trailing space.
+    let sink: Arc<dyn DiagnosticSink> = Arc::new(MemorySink::new());
+    app.update(vcx, |app, cx| {
+        if let Some(session) = app.demo_session.as_mut() {
+            let seq = AtomicU64::new(session.last_seq);
+            let answer = format!(r#"{{"@type":"ok","@extra":"{}"}}"#, save.0);
+            let owned = copy_and_parse(&answer, &seq, &sink).expect("answer parses");
+            session.apply(owned);
+        }
+        cx.notify();
+    });
+    // Dated past the window the save's own date opens: the field sees
+    // the same message and keeps it.
+    remote_draft_at(&app, vcx, OPEN, Some("hola mundo"), 1_700_000_005);
+    assert_eq!(composer_text(&app, vcx), "hola mundo ");
+    assert_eq!(caret(&app, vcx), typed_end..typed_end);
+
+    remote_draft_at(&app, vcx, OPEN, Some("from the phone"), 1_700_000_010);
+    assert_eq!(composer_text(&app, vcx), "from the phone");
 }

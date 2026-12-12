@@ -5,7 +5,9 @@
 
 use super::app::QuillApp;
 use gpui_kit::*;
-use quill::composer::{ComposerReplyTo, DraftContent, DraftTopic, draft_text_to_store};
+use quill::composer::{
+    ComposerReplyTo, DraftContent, DraftTopic, draft_text_to_store, same_draft_message,
+};
 use quill::connect::DraftSaveOutcome;
 use quill::diagnostics::{DiagnosticSink, MemorySink};
 use quill::ids::ChatId;
@@ -214,9 +216,16 @@ impl QuillApp {
         if !take {
             return;
         }
+        // A draft that makes the message the field shows, in another
+        // spelling (TDLib's, or the server's with trailing spaces cut),
+        // leaves the field and its caret alone (#1583).
+        let same_text = match (draft.as_ref().map(|draft| draft.text()), shown) {
+            (Some(saved), Some(shown)) => same_draft_message(saved, shown),
+            (saved, shown) => saved == shown,
+        };
         // A rich draft shows in place of the field, which it empties.
         if draft.as_ref().is_some_and(|draft| draft.rich().is_some())
-            || draft.as_ref().map(|draft| draft.text()) != shown
+            || !same_text
             || draft.and_then(|draft| draft.reply_to_message_id()) != shown.and(reply)
         {
             self.restore_open_draft(window, cx);

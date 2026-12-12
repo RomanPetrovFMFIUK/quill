@@ -474,3 +474,61 @@ fn a_comments_thread_drafts_with_message_topic_thread() {
         DraftTopic::Chat
     );
 }
+
+/// #1583: TDLib reports Quill's own save as `updateChatDraftMessage`, in
+/// its own spelling (a tab becomes a space), before it answers the save,
+/// and the server's copy comes back after the answer, dated a second or so
+/// later with trailing spaces cut. Both are the save coming back, not
+/// another client's draft: taking either would put the text back in the
+/// composer with the caret at the start. A draft dated later than that is
+/// another client's again, after an `ok` or an error alike.
+#[test]
+fn a_save_coming_back_keeps_the_typed_draft() {
+    let mut f = Fixture::new();
+    f.chat(8, r#"{"@type":"chatTypeBasicGroup","basic_group_id":8}"#);
+    f.driver.select_chat(ChatId(8)).unwrap();
+    let update = |text: &str, date: i64| {
+        format!(
+            r#"{{"@type":"updateChatDraftMessage","chat_id":8,"draft_message":{{"@type":"draftMessage","reply_to":null,"date":{date},"content":{{"@type":"draftMessageContentText","text":{{"@type":"formattedText","text":"{text}","entities":[]}},"link_preview_options":null}},"effect_id":"0","suggested_post_info":null}},"positions":[]}}"#
+        )
+    };
+    let stored = |f: &Fixture| {
+        f.driver
+            .session
+            .draft_for(ChatId(8), DraftTopic::Chat)
+            .map(|draft| draft.text().to_string())
+    };
+
+    assert_eq!(
+        f.driver
+            .note_composer_draft(ChatId(8), "hola\tmundo ", None, 1_000, false)
+            .unwrap(),
+        DraftSaveOutcome::Sent
+    );
+    let revision = f.driver.session.remote_draft_revision();
+    f.ingest(&update("hola mundo ", 100));
+    assert_eq!(stored(&f).as_deref(), Some("hola\tmundo "));
+    f.answer("setChatDraftMessage", r#"{"@type":"ok","@extra":"EXTRA"}"#);
+    f.ingest(&update("hola mundo", 101));
+    assert_eq!(stored(&f).as_deref(), Some("hola\tmundo "));
+    assert_eq!(f.driver.session.remote_draft_revision(), revision);
+
+    f.ingest(&update("from the phone", 102));
+    assert_eq!(stored(&f).as_deref(), Some("from the phone"));
+    assert_ne!(f.driver.session.remote_draft_revision(), revision);
+
+    assert_eq!(
+        f.driver
+            .note_composer_draft(ChatId(8), "typed\there", None, 2_000, false)
+            .unwrap(),
+        DraftSaveOutcome::Sent
+    );
+    f.ingest(&update("typed here", 200));
+    assert_eq!(stored(&f).as_deref(), Some("typed\there"));
+    f.answer(
+        "setChatDraftMessage",
+        r#"{"@type":"error","@extra":"EXTRA","code":400,"message":"MESSAGE_TOO_LONG"}"#,
+    );
+    f.ingest(&update("from the tablet", 202));
+    assert_eq!(stored(&f).as_deref(), Some("from the tablet"));
+}

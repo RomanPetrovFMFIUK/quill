@@ -27,14 +27,28 @@ pub struct DraftReply {
 
 /// `draftMessage` text or rich message this slice restores. Voice and
 /// video note drafts are ignored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ChatDraft {
     pub body: DraftBody,
     pub reply: Option<DraftReply>,
     /// `draftMessage.suggested_post_info`: the suggest bar's terms in a
     /// channel's direct messages.
     pub suggested_post: Option<crate::suggested_posts::SuggestTerms>,
+    /// `draftMessage.date`: when TDLib or the server stamped the draft; 0
+    /// for one Quill built. It says when, not what: two drafts that differ
+    /// only here are the same draft.
+    pub date: i64,
 }
+
+impl PartialEq for ChatDraft {
+    fn eq(&self, other: &Self) -> bool {
+        self.body == other.body
+            && self.reply == other.reply
+            && self.suggested_post == other.suggested_post
+    }
+}
+
+impl Eq for ChatDraft {}
 
 /// `updateChatAction` payloads. Kinds Quill does not label (such as
 /// `chatActionWatchingAnimations`) stay `Other`, which clears the sender's
@@ -91,6 +105,7 @@ impl ChatDraft {
                 item: reply.item.clone(),
             }),
             suggested_post,
+            date: 0,
         }
     }
 
@@ -100,6 +115,7 @@ impl ChatDraft {
             body: DraftBody::Text(text.into()),
             reply: None,
             suggested_post: None,
+            date: 0,
         }
     }
 
@@ -258,6 +274,7 @@ pub(crate) fn parse_chat_draft(value: Option<&Value>) -> Option<ChatDraft> {
         body,
         reply,
         suggested_post,
+        date: value.get("date").and_then(Value::as_i64).unwrap_or(0),
     })
 }
 
