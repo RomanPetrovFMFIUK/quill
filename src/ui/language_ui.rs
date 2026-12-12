@@ -140,11 +140,24 @@ pub(super) fn install_pack(snapshot: Option<quill::lang::Snapshot>, cx: &mut Con
     // screen-scope: the pack is app-wide; every signed-in account's titles
     // follow it, whichever is on screen when the turn runs.
     cx.defer(move |cx| {
-        let _ = app.update(cx, |this, cx| {
-            this.menu_bar.update(cx, |bar, cx| bar.reload(cx));
+        let Ok((bar, main)) = app.update(cx, |this, cx| {
             this.localize_session_titles();
             cx.notify();
+            (this.menu_bar.clone(), this.main_window.handle)
+        }) else {
+            return;
+        };
+        // window-scope: the bar is the main window's; an active bar gives
+        // focus back there as it reloads.
+        let in_main = main.is_some_and(|main| {
+            main.update(cx, |_, window, cx| {
+                bar.update(cx, |bar, cx| bar.reload(Some(window), cx));
+            })
+            .is_ok()
         });
+        if !in_main {
+            bar.update(cx, |bar, cx| bar.reload(None, cx));
+        }
     });
     let current = quill::lang::current();
     let (pack, language) = current

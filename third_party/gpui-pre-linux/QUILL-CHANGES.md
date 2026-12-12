@@ -237,3 +237,64 @@ Changed by the Quill project in 2026 (issues #1556, #1557):
   compositor-issued token directly to `xdg_activation_v1::activate`, no longer
   drops activation when `app_id` is unset, and flushes the Wayland socket
   immediately so requests reach the compositor while the window is occluded.
+
+## X11 key repeat (`is_held`) tracking
+
+Changed by the Quill project in 2026 (`src/linux/x11/client.rs`):
+
+- Tracks held X11 keycodes across `Event::KeyPress` and real
+  `Event::KeyRelease` (after synthetic auto-repeat release suppression),
+  clearing held state on `Event::FocusOut`, and populates
+  `gpui::KeyDownEvent::is_held` so holding `Alt` or `F10` cannot repeatedly
+  toggle the app menu bar (whether or not `DetectableAutoRepeat` is enabled).
+- Test: `x11_key_repeat_sets_is_held`.
+
+## X11 modifier state across focus changes
+
+Changed by the Quill project in 2026 (`src/linux/x11/client.rs`):
+
+- `Event::XkbStateNotify` updates `modifiers`, `capslock` and the
+  `last_*_changed_event` pair even while no window has keyboard focus (only
+  the `ModifiersChanged` dispatch needs a focused window), and no longer skips
+  the keyboard layout change check then.
+- `Event::FocusIn` sets `modifiers`/`capslock` from the XKB state before
+  `set_active(true)`, so a window turning active reads the keys held now. The
+  `Alt` of an `Alt+Tab` into the window was pressed (and its
+  `XkbStateNotify` delivered) before `FocusIn`; it used to be dropped, and
+  releasing it read as a standalone `Alt` tap.
+
+## Wayland keyboard focus deferral across `Enter` and `Modifiers`
+
+Changed by the Quill project in 2026 (`src/linux/wayland/client.rs`):
+
+- Replaced `keyboard_focused_window: Option<WaylandWindowStatePtr>` with an
+  explicit 3-state `WaylandKeyboardFocus` (`Unfocused`, `PendingModifiers(W)`,
+  `Focused(W)`).
+- `wl_keyboard::Event::Enter` now enters `PendingModifiers(window)` without
+  calling `set_focused(true)` immediately, deferring window activation until the
+  protocol-mandated `wl_keyboard::Event::Modifiers` updates `state.modifiers`
+  (or until `wl_keyboard::Event::Key` or `flush_pending_keyboard_focus` after
+  `queue.dispatch_pending`), so `Alt+Tab` activation snapshots held modifiers
+  with `saw_other_input: true` and releasing `Alt` never synthesizes a
+  standalone `alt` keystroke.
+- `wl_keyboard::Event::Leave` transitions `PendingModifiers` back to `Unfocused`
+  and clears compose/pre-edit state without sending a mismatched
+  `set_focused(false)`.
+- Tests: `wayland_keyboard_focus_*` unit tests in `src/linux/wayland/client.rs`.
+
+## Untracked modifier keysyms cancel pending standalone modifier taps
+
+Changed by the Quill project in 2026 (`src/linux/platform.rs`,
+`src/linux/x11/client.rs`, `src/linux/wayland/client.rs`):
+
+- `is_gpui_modifier_keysym` (`src/linux/platform.rs`): identifies the XKB
+  modifier keysyms tracked by GPUI's `Modifiers` (`Shift_L`/`Shift_R`,
+  `Control_L`/`Control_R`, `Alt_L`/`Alt_R`, `Meta_L`/`Meta_R`,
+  `Super_L`/`Super_R`).
+- Both `Event::KeyPress` (`src/linux/x11/client.rs`) and
+  `wl_keyboard::Event::Key` (`src/linux/wayland/client.rs`) emit
+  `PlatformInput::CancelPendingModifier` when an untracked modifier/lock
+  keysym (such as `Caps_Lock`, `Num_Lock`, or `ISO_Level3_Shift`) is pressed
+  while a tracked modifier is held, after dropping client `RefCell` borrows.
+- Test: `is_gpui_modifier_keysym` unit test in `src/linux/platform.rs`.
+

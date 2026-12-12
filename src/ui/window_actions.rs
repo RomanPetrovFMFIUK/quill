@@ -133,7 +133,10 @@ pub(super) trait WindowActions: InteractiveElement + Sized {
             true
         });
         let el = paste_action(el, o, scope);
+        // A command (the menu bar shows it too) closes an active menu bar
+        // and runs, as the main root's commands do (`app_render`).
         let el = on::<_, FocusComposer>(el, o, scope, |app, _, window, cx| {
+            app.dismiss_main_menu_bar(cx);
             app.composer.update(cx, |input, cx| input.focus(window, cx));
             true
         });
@@ -178,19 +181,30 @@ pub(super) trait WindowActions: InteractiveElement + Sized {
         let el = on::<_, SelectionExtendNewer>(el, o, scope, |app, _, window, cx| {
             app.move_selection_focus_by_key(false, true, window, cx)
         });
+        // Navigation keys go to an active menu bar instead.
         let el = on::<_, LoadOlder>(el, o, scope, |app, _, _, cx| {
+            if app.main_menu_bar_active(cx) {
+                return false;
+            }
             app.load_older_action(cx);
             true
         });
         let el = on::<_, OpenChatSearch>(el, o, scope, |app, _, window, cx| {
+            app.dismiss_main_menu_bar(cx);
             app.open_chat_search_ui(window, cx);
             true
         });
         let el = on::<_, ChatSearchNewer>(el, o, scope, |app, _, _, cx| {
+            if app.main_menu_bar_active(cx) {
+                return false;
+            }
             app.chat_search_newer(cx);
             true
         });
         let el = on::<_, ChatSearchOlder>(el, o, scope, |app, _, _, cx| {
+            if app.main_menu_bar_active(cx) {
+                return false;
+            }
             app.chat_search_older(cx);
             true
         });
@@ -429,6 +443,20 @@ fn composer_actions<E: InteractiveElement>(
 }
 
 impl QuillApp {
+    /// The main window's menu bar is active and its state is in place (a
+    /// chat window's keys never reach that bar).
+    pub(super) fn main_menu_bar_active(&self, cx: &App) -> bool {
+        !self.windows.in_window() && self.menu_bar.read(cx).is_active()
+    }
+
+    /// Closes the main window's active menu bar before a command runs; a
+    /// chat window's command leaves it be.
+    fn dismiss_main_menu_bar(&mut self, cx: &mut Context<Self>) {
+        if self.main_menu_bar_active(cx) {
+            self.dismiss_menu_bar_if_active(cx);
+        }
+    }
+
     /// The theme toggle, from any window. A settings change, written to
     /// disk, through the appearance funnel (persist and re-apply), so the
     /// auto-night tick can't silently revert the flip; auto-night, when
@@ -454,6 +482,9 @@ impl QuillApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.main_menu_bar_active(cx) {
+            return false;
+        }
         if !self.windows.in_window()
             && self.stories.viewer.is_open()
             && !self.story_text_input_open(window, cx)

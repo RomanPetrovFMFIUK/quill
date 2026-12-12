@@ -13,8 +13,11 @@ pub(crate) struct MenuItemElement {
     /// `None` leaves the row out of the accessibility tree.
     role: Option<Role>,
     aria_label: Option<SharedString>,
-    /// The item's 1-based position among its menu's items, and their count.
-    position: Option<(usize, usize)>,
+    keyshortcuts: Option<SharedString>,
+    /// The item's 1-based position among its menu's items.
+    position: Option<usize>,
+    has_popup: Option<gpui::accesskit::HasPopup>,
+    expanded: Option<bool>,
     style: StyleRefinement,
     disabled: bool,
     danger: bool,
@@ -37,7 +40,10 @@ impl MenuItemElement {
             id,
             role: Some(Role::MenuItem),
             aria_label: None,
+            keyshortcuts: None,
             position: None,
+            has_popup: None,
+            expanded: None,
             style: StyleRefinement::default(),
             disabled: false,
             danger: false,
@@ -77,6 +83,24 @@ impl MenuItemElement {
         self
     }
 
+    /// Set the keyboard shortcut exposed to assistive technology for this item.
+    pub(crate) fn aria_keyshortcuts(mut self, keyshortcuts: impl Into<SharedString>) -> Self {
+        self.keyshortcuts = Some(keyshortcuts.into());
+        self
+    }
+
+    /// Set the popup type controlled by this menu item (e.g. a submenu).
+    pub(crate) fn aria_has_popup(mut self, has_popup: gpui::accesskit::HasPopup) -> Self {
+        self.has_popup = Some(has_popup);
+        self
+    }
+
+    /// Set the expanded state exposed to assistive technology for this item (e.g. a submenu).
+    pub(crate) fn aria_expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
     /// Leave the row out of the accessibility tree, as for a separator, which
     /// only draws a line.
     pub(crate) fn presentational(mut self) -> Self {
@@ -84,10 +108,9 @@ impl MenuItemElement {
         self
     }
 
-    /// Set the item's 1-based position among its menu's items, and how many
-    /// there are, so assistive technology can say "2 of 5".
-    pub(crate) fn position_in_set(mut self, position: usize, size: usize) -> Self {
-        self.position = Some((position, size));
+    /// Set the item's 1-based position among its menu's items.
+    pub(crate) fn position_in_set(mut self, position: usize) -> Self {
+        self.position = Some(position);
         self
     }
 
@@ -152,14 +175,31 @@ impl ParentElement for MenuItemElement {
 
 impl RenderOnce for MenuItemElement {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let role = match (self.role, self.checked) {
+            (Some(Role::MenuItem), Some(_)) => Some(Role::MenuItemCheckBox),
+            (role, _) => role,
+        };
+
         h_flex()
             .flex_row_dir(cx)
             .id(self.id)
             .test_support()
-            .when_some(self.role, |this, role| this.role(role))
+            .when_some(role, |this, role| this.role(role))
+            .when(self.selected && role.is_some(), |this| {
+                this.aria_active_descendant()
+            })
             .when_some(self.aria_label, |this, label| this.aria_label(label))
-            .when_some(self.position, |this, (position, size)| {
-                this.aria_position_in_set(position).aria_size_of_set(size)
+            .when_some(self.keyshortcuts, |this, shortcuts| {
+                this.aria_keyshortcuts(shortcuts)
+            })
+            .when_some(self.position, |this, position| {
+                this.aria_position_in_set(position)
+            })
+            .when_some(self.has_popup, |this, has_popup| {
+                this.aria_has_popup(has_popup)
+            })
+            .when_some(self.expanded, |this, expanded| {
+                this.aria_expanded(expanded)
             })
             .aria_selected(self.selected)
             .when_some(self.checked, |this, checked| {
