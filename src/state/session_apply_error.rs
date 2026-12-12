@@ -17,7 +17,6 @@ impl Session {
         self.settle_own_reaction(extra, true);
         self.fail_own_full_info(&err, pending);
         if let Some(id) = extra {
-            self.settle_draft_save(id);
             self.users_state.saves.failed(id, error_reason(&err));
         }
         if let Some(slot) = extra.and_then(|id| self.groups.new_chats.type_saves.get_mut(&id)) {
