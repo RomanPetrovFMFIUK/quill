@@ -527,7 +527,7 @@ impl Session {
         if !self.threads.forum_topics.contains_key(&chat_id.0) {
             return;
         }
-        self.keep_dirty_topic_drafts(chat_id, std::slice::from_mut(&mut topic));
+        self.keep_local_topic_drafts(chat_id, std::slice::from_mut(&mut topic));
         settle_topic_unread(&mut topic);
         trace_topic_unread("getForumTopic", chat_id.0, &topic);
         self.threads.forum_topics.update(chat_id.0, |topics| {

@@ -234,10 +234,10 @@ fn a_save_coming_back_keeps_the_text_and_the_caret(cx: &mut TestAppContext) {
     });
     // Dated past the window the save's own date opens: the field sees
     // the same message and keeps it.
-    remote_draft_at(&app, vcx, OPEN, Some("hola mundo"), 1_700_000_005);
+    remote_draft_at(&app, vcx, OPEN, Some("hola mundo"), 1_700_000_006);
     assert_eq!(composer_text(&app, vcx), "hola mundo ");
     assert_eq!(caret(&app, vcx), typed_end..typed_end);
 
-    remote_draft_at(&app, vcx, OPEN, Some("from the phone"), 1_700_000_010);
+    remote_draft_at(&app, vcx, OPEN, Some("from the phone"), 1_700_000_012);
     assert_eq!(composer_text(&app, vcx), "from the phone");
 }

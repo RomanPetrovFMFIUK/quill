@@ -195,6 +195,8 @@ impl Session {
         // it carries the old settings: while a save is out, the save's own
         // answer settles what shows.
         let saving = self.settings.chat_saves.is_saving(&chat_id);
+        let keeps_draft =
+            self.keeps_local_draft(chat_id, crate::composer::DraftTopic::Chat, draft.as_ref());
         let title = self.localized_chat_title(chat_id, title);
         let chat = self
             .chats
@@ -257,11 +259,7 @@ impl Session {
                 None => {}
             }
         }
-        if !self
-            .messages
-            .draft_dirty
-            .contains(&crate::composer::DraftTopic::Chat.key(chat_id.0))
-        {
+        if !keeps_draft {
             chat.draft = draft;
         }
         self.replace_avatar(old_photo_file_id, photo_file_id);

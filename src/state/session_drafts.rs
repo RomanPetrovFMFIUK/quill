@@ -4,10 +4,12 @@ use super::*;
 use crate::composer::DraftTopic;
 
 /// How long after Quill's own save a draft reported for the slot is still
-/// that save coming back, in `draftMessage.date` seconds (tdesktop
-/// `kSkipCloudDraftsFor`): TDLib sends the save to the server a second
-/// after it took it, and the server stamps its copy then.
-const OWN_DRAFT_ECHO_SECONDS: i64 = 2;
+/// that save coming back, in `draftMessage.date` seconds, ends included
+/// (tdesktop `kSkipCloudDraftsFor`): TDLib stamps the save with whole
+/// seconds, sends it to the server a second later, and the server stamps
+/// its copy after the round trip, so the copy can be dated two or more
+/// seconds after the save.
+const OWN_DRAFT_ECHO_SECONDS: i64 = 5;
 
 impl Session {
     /// The conversation the view in place shows inside `chat_id`: a comment
@@ -174,7 +176,21 @@ impl Session {
                 .messages
                 .own_draft_dates
                 .get(&topic.key(chat_id.0))
-                .is_some_and(|own| date < own.saturating_add(OWN_DRAFT_ECHO_SECONDS))
+                .is_some_and(|own| date <= own.saturating_add(OWN_DRAFT_ECHO_SECONDS))
+    }
+
+    /// Whether the slot keeps the draft it has over `draft` from TDLib:
+    /// the composer has unsaved changes, Quill's own save of the slot is
+    /// unanswered, or `draft` is that save coming back.
+    pub(crate) fn keeps_local_draft(
+        &self,
+        chat_id: ChatId,
+        topic: DraftTopic,
+        draft: Option<&ChatDraft>,
+    ) -> bool {
+        self.draft_is_dirty(chat_id, topic)
+            || self.draft_save_out(chat_id, topic)
+            || draft.is_some_and(|draft| self.is_own_draft_echo(chat_id, topic, draft.date))
     }
 
     /// Local persist (after `setChatDraftMessage`, or the demo path).
@@ -214,11 +230,7 @@ impl Session {
             }
             return;
         }
-        if self.draft_is_dirty(chat_id, topic)
-            || draft
-                .as_ref()
-                .is_some_and(|draft| self.is_own_draft_echo(chat_id, topic, draft.date))
-        {
+        if self.keeps_local_draft(chat_id, topic, draft.as_ref()) {
             return;
         }
         if topic == DraftTopic::Chat {
@@ -276,12 +288,12 @@ impl Session {
     }
 
     /// A fresh topic list from TDLib replaces the cached one; topics whose
-    /// composer has unsaved changes keep the draft the composer started
-    /// from (the save in flight overwrites it).
-    pub(crate) fn keep_dirty_topic_drafts(&self, chat_id: ChatId, topics: &mut [ForumTopic]) {
+    /// slot keeps its draft ([`Self::keeps_local_draft`]) keep the one
+    /// stored (the save in flight overwrites it).
+    pub(crate) fn keep_local_topic_drafts(&self, chat_id: ChatId, topics: &mut [ForumTopic]) {
         for topic in topics {
             let slot = DraftTopic::Forum(topic.forum_topic_id);
-            if self.draft_is_dirty(chat_id, slot) {
+            if self.keeps_local_draft(chat_id, slot, topic.draft.as_ref()) {
                 topic.draft = self.draft_for(chat_id, slot).cloned();
             }
         }
