@@ -45,21 +45,20 @@ impl QuillApp {
         }
     }
 
-    /// True when any modal overlay, lock screen, onboarding, or key capture
-    /// must block `Alt`/`F10` from activating the main window's menu bar.
+    /// True when a modal, popup or viewer, the lock screen, onboarding, or
+    /// key capture must block `Alt`/`F10` from activating the main window's
+    /// menu bar. Side panels, searches, selection and the composer's
+    /// banners do not (`esc_stack::MENU_BAR_OPEN_LAYERS`).
     pub(in crate::ui) fn blocks_menu_bar_activation(&self) -> bool {
         self.refused_while_locked()
-            || self.topmost_esc_layer().is_some()
-            || self.context_menu_open()
-            || self.viewer.state.is_open()
-            || self.stories.viewer.is_open()
+            || self.first_run_active()
+            || self.menu_bar_blocking_layer_open()
             || self.pickers.media_panel.is_open()
             || self.pickers.media_panel.selector_anchor().is_some()
             || self.keybinding_capture_waiting()
             || self.preferences.keybinding.ptt_armed()
             || self.call_overlay_open()
             || self.shows_disk_screen()
-            || self.first_run_active()
             || self.main_menu_grid_open()
     }
 

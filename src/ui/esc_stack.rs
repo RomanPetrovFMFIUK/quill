@@ -371,6 +371,29 @@ pub(super) static ESC_LAYERS: &[EscLayer] = &[
     ),
 ];
 
+/// Layers the menu bar (`Alt`/`F10`, Windows and Linux) opens over: panels
+/// beside the conversation, searches, message selection and the composer's
+/// reply/edit/forward banners leave the window in use, unlike a modal or a
+/// popup. Every other layer keeps the bar shut, so a new layer blocks it
+/// unless it is listed here. The onboarding's layers are here only because
+/// `first_run_active` blocks the bar for the whole onboarding.
+const MENU_BAR_OPEN_LAYERS: &[&str] = &[
+    "first-run-intro",
+    "first-run-style",
+    "sidebar-peek",
+    "shared-media",
+    "chat-search-list",
+    "chat-search",
+    "search",
+    "selection-mode",
+    "pending-reply",
+    "pending-edit",
+    "pending-forward",
+    "forward-result",
+    "downloads-panel",
+    "info-panel",
+];
+
 /// Layers that give focus back to whatever had it before they opened.
 const FOCUS_RETURN_LAYERS: &[&str] = &[
     "profile-modal",
@@ -510,6 +533,17 @@ impl QuillApp {
             .find(|layer| (layer.is_open)(self))
     }
 
+    /// Whether a main-window layer that keeps the menu bar shut is open:
+    /// a modal, a popup or a viewer (any layer not in
+    /// [`MENU_BAR_OPEN_LAYERS`]).
+    pub(super) fn menu_bar_blocking_layer_open(&self) -> bool {
+        ESC_LAYERS.iter().any(|layer| {
+            !CALL_WINDOW_LAYERS.contains(&layer.name)
+                && !MENU_BAR_OPEN_LAYERS.contains(&layer.name)
+                && (layer.is_open)(self)
+        })
+    }
+
     /// Escape: close the topmost open layer and nothing else. Returns
     /// whether a layer was closed. The lock screen swallows Escape.
     pub(super) fn dismiss_topmost_layer(
@@ -532,7 +566,12 @@ impl QuillApp {
 mod table_tests {
     #[test]
     fn every_window_layer_is_a_layer() {
-        for name in super::WINDOW_LAYERS.iter().chain(super::CALL_WINDOW_LAYERS) {
+        for name in super::WINDOW_LAYERS
+            .iter()
+            .chain(super::CALL_WINDOW_LAYERS)
+            .chain(super::MENU_BAR_OPEN_LAYERS)
+            .chain(super::FOCUS_RETURN_LAYERS)
+        {
             assert!(
                 super::ESC_LAYERS.iter().any(|layer| layer.name == *name),
                 "{name} is not an Escape layer"

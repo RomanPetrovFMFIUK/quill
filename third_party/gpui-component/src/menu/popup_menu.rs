@@ -810,17 +810,7 @@ impl PopupMenu {
     ) -> Self {
         let label = label.into();
         let submenu = PopupMenu::build(window, cx, f);
-        let parent_menu = cx.entity().downgrade();
-        let parent_priority = self.priority;
-        let cancel_mode = self.cancel_mode;
-        submenu.update(cx, |view, cx| {
-            view.parent_menu = Some(parent_menu);
-            view.priority = parent_priority + 1;
-            view.apply_cancel_mode_recursive(cancel_mode, cx);
-            view.accessibility_label
-                .get_or_insert_with(|| label.clone());
-            view.wire_submenus(cx);
-        });
+        self.wire_submenu(&label, &submenu, cx);
 
         self.menu_items.push(
             PopupMenuItem::submenu(label, submenu).when_some(icon, |this, icon| this.icon(icon)),
@@ -845,29 +835,42 @@ impl PopupMenu {
     }
 
     fn wire_submenus(&self, cx: &mut Context<Self>) {
-        let parent = cx.entity().downgrade();
-        let parent_priority = self.priority;
-        let cancel_mode = self.cancel_mode;
         for item in &self.menu_items {
             if let PopupMenuItem::Submenu { label, menu, .. } = item {
-                let needs_wire = {
-                    let submenu = menu.read(cx);
-                    submenu.parent_menu.is_none()
-                        || submenu.priority != parent_priority + 1
-                        || submenu.cancel_mode != cancel_mode
-                };
-                if needs_wire {
-                    menu.update(cx, |menu, cx| {
-                        menu.parent_menu.get_or_insert_with(|| parent.clone());
-                        menu.priority = parent_priority + 1;
-                        menu.apply_cancel_mode_recursive(cancel_mode, cx);
-                        menu.accessibility_label
-                            .get_or_insert_with(|| label.clone());
-                        menu.wire_submenus(cx);
-                    });
-                }
+                self.wire_submenu(label, menu, cx);
             }
         }
+    }
+
+    /// Links `menu` to this menu as its submenu (parent, priority, cancel
+    /// mode, accessible name), then its own submenus. A submenu already
+    /// linked is left alone, so calling this again reads and changes nothing.
+    fn wire_submenu(
+        &self,
+        label: &SharedString,
+        menu: &Entity<PopupMenu>,
+        cx: &mut Context<Self>,
+    ) {
+        let priority = self.priority + 1;
+        let cancel_mode = self.cancel_mode;
+        let needs_wire = {
+            let submenu = menu.read(cx);
+            submenu.parent_menu.is_none()
+                || submenu.priority != priority
+                || submenu.cancel_mode != cancel_mode
+        };
+        if !needs_wire {
+            return;
+        }
+        let parent = cx.entity().downgrade();
+        menu.update(cx, |menu, cx| {
+            menu.parent_menu.get_or_insert(parent);
+            menu.priority = priority;
+            menu.apply_cancel_mode_recursive(cancel_mode, cx);
+            menu.accessibility_label
+                .get_or_insert_with(|| label.clone());
+            menu.wire_submenus(cx);
+        });
     }
 
     fn clear_selection_recursive(&mut self, cx: &mut App) {
@@ -1276,30 +1279,18 @@ impl PopupMenu {
 
     pub(crate) fn select_first_enabled(&mut self, cx: &mut Context<Self>) {
         let first_ix = self.clickable_menu_items().next().map(|(ix, _)| ix);
-        if let Some(ix) = first_ix {
-            self.set_selected_index(ix, cx);
-        } else {
-            let prev_submenu = self.active_submenu();
-            if self.selected_index.is_some()
-                || self.open_submenu_index.is_some()
-                || prev_submenu.is_some()
-            {
-                self.selected_index = None;
-                self.open_submenu_index = None;
-                if let Some(prev_submenu) = prev_submenu {
-                    prev_submenu.update(cx, |submenu, cx| {
-                        submenu.clear_selection_recursive(cx);
-                        cx.notify();
-                    });
-                }
-                cx.notify();
-            }
-        }
+        self.select_edge_enabled(first_ix, cx);
     }
 
     pub(crate) fn select_last_enabled(&mut self, cx: &mut Context<Self>) {
         let last_ix = self.clickable_menu_items().last().map(|(ix, _)| ix);
-        if let Some(ix) = last_ix {
+        self.select_edge_enabled(last_ix, cx);
+    }
+
+    /// Selects the first or last enabled item, `edge_ix`; with none (every
+    /// item disabled) the selection and any open submenu clear instead.
+    fn select_edge_enabled(&mut self, edge_ix: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(ix) = edge_ix {
             self.set_selected_index(ix, cx);
         } else {
             let prev_submenu = self.active_submenu();

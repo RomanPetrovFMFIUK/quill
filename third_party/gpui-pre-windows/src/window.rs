@@ -965,6 +965,8 @@ impl PlatformWindow for WindowsWindow {
 
                 // Only inject the synthetic VK_MENU wake-up when another window currently owns
                 // foreground activation; tag both events so `events.rs` drops them cleanly.
+                // SAFETY: GetForegroundWindow takes no arguments and only returns a handle,
+                // compared here and never dereferenced.
                 if unsafe { GetForegroundWindow() } != hwnd {
                     // premium ragebait by windows, this is needed because the window
                     // must have received an input event to be able to set itself to foreground

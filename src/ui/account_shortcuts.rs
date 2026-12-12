@@ -28,7 +28,7 @@ impl QuillApp {
     /// is active.
     pub(super) fn account_shortcut_blocked(&self, window: &mut Window, cx: &mut App) -> bool {
         self.account.passcode.is_locked()
-            || (!self.windows.in_window() && self.menu_bar.read(cx).is_active())
+            || self.main_menu_bar_active(cx)
             || self.viewer.state.is_open()
             || self.stories.viewer.is_open()
             || window.has_active_dialog(cx)

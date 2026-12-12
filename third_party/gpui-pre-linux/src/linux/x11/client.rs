@@ -1155,13 +1155,23 @@ impl X11Client {
             }
             Event::FocusIn(event) => {
                 let window = self.get_window(event.event)?;
-                window.set_active(true);
                 let mut state = self.0.borrow_mut();
+                // The window reads the held modifiers as it turns active
+                // (`on_active_status_change`): give it the keyboard's state
+                // now, not whatever was held when focus left (an `Alt` from
+                // `Alt+Tab` would otherwise read as a standalone tap).
+                let modifiers = modifiers_from_xkb(&state.xkb);
+                let capslock = capslock_from_xkb(&state.xkb);
+                state.modifiers = modifiers;
+                state.last_modifiers_changed_event = modifiers;
+                state.capslock = capslock;
+                state.last_capslock_changed_event = capslock;
                 state.keyboard_focused_window = Some(event.event);
                 if let Some(handler) = state.xim_handler.as_mut() {
                     handler.window = event.event;
                 }
                 drop(state);
+                window.set_active(true);
                 self.enable_ime();
             }
             Event::FocusOut(event) => {
@@ -1219,20 +1229,25 @@ impl X11Client {
                 {
                     drop(state);
                 } else {
-                    let focused_window_id = state.keyboard_focused_window?;
+                    // Tracked while no window has the keyboard too, so the
+                    // state is current when focus comes back.
                     state.modifiers = modifiers;
                     state.last_modifiers_changed_event = modifiers;
                     state.capslock = capslock;
                     state.last_capslock_changed_event = capslock;
+                    let focused_window_id = state.keyboard_focused_window;
                     drop(state);
 
-                    let focused_window = self.get_window(focused_window_id)?;
-                    focused_window.handle_input(PlatformInput::ModifiersChanged(
-                        ModifiersChangedEvent {
-                            modifiers,
-                            capslock,
-                        },
-                    ));
+                    if let Some(focused_window) =
+                        focused_window_id.and_then(|id| self.get_window(id))
+                    {
+                        focused_window.handle_input(PlatformInput::ModifiersChanged(
+                            ModifiersChangedEvent {
+                                modifiers,
+                                capslock,
+                            },
+                        ));
+                    }
                 }
 
                 if new_layout != old_layout {

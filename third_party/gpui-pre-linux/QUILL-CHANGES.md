@@ -249,6 +249,20 @@ Changed by the Quill project in 2026 (`src/linux/x11/client.rs`):
   toggle the app menu bar (whether or not `DetectableAutoRepeat` is enabled).
 - Test: `x11_key_repeat_sets_is_held`.
 
+## X11 modifier state across focus changes
+
+Changed by the Quill project in 2026 (`src/linux/x11/client.rs`):
+
+- `Event::XkbStateNotify` updates `modifiers`, `capslock` and the
+  `last_*_changed_event` pair even while no window has keyboard focus (only
+  the `ModifiersChanged` dispatch needs a focused window), and no longer skips
+  the keyboard layout change check then.
+- `Event::FocusIn` sets `modifiers`/`capslock` from the XKB state before
+  `set_active(true)`, so a window turning active reads the keys held now. The
+  `Alt` of an `Alt+Tab` into the window was pressed (and its
+  `XkbStateNotify` delivered) before `FocusIn`; it used to be dropped, and
+  releasing it read as a standalone `Alt` tap.
+
 ## Wayland keyboard focus deferral across `Enter` and `Modifiers`
 
 Changed by the Quill project in 2026 (`src/linux/wayland/client.rs`):

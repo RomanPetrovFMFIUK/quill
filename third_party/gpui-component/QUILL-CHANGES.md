@@ -307,9 +307,11 @@ Changed by the Quill project in 2026 (`src/menu/app_menu_bar.rs`,
   in `select_by_pointer`), submenu hover focus synchronization in
   `StepBackToBar` (`select_by_pointer` focuses the hovered submenu when its
   chain is not yet focused so `Down`/`Enter`/`Escape` target it),
-  `wire_submenus` (called from `PopupMenu::build` and `rebuild`, with an
+  `wire_submenus` (each submenu through `wire_submenu`, which
+  `submenu_with_icon` shares; called from `PopupMenu::build` and `rebuild`, with an
   idempotent fallback in `render` only for direct `PopupMenu::new` callers),
-  `select_first_enabled`, `select_last_enabled`, `contains_focused_chain`
+  `select_first_enabled`, `select_last_enabled` (one `select_edge_enabled`
+  body), `contains_focused_chain`
   (walking all `PopupMenuItem::Submenu` children so focus in a dismissed
   submenu chain is still detected after `open_submenu_index` clears, paired
   with `dismiss_all_up` propagating child focus without re-reading leased
@@ -327,12 +329,14 @@ Changed by the Quill project in 2026 (`src/menu/app_menu_bar.rs`,
   closed-bar and open-dropdown keyboard navigation, RTL layout, RTL top-level
   dropdown anchoring (`logical_anchor` + `inset_s(px(0.), cx)`), and arrow
   navigation (`flex_row_dir`, `LayoutDirection`-aware `on_move_left` /
-  `on_move_right`), `Tab`/`Shift-Tab` trapping, capture-phase mouse
-  toggle/dismiss without breaking `TitleBar` dragging, pointer-move-gated menu
+  `on_move_right`, one `step_horizontal`), `Tab`/`Shift-Tab` trapping,
+  capture-phase mouse toggle/dismiss without breaking `TitleBar` dragging,
+  pointer-move-gated menu
   switching (`handle_menu_mouse_move`), unmounted-bar dismissal when `Alt`/`F10`
   fires in the menu bar's own window while hidden, `aria_size_of_set` on
   `Role::MenuBar`, `HasPopup::Menu` + `position_in_set` on top-level `Button`
   items (replacing `aria_expanded`), `is_active`, `dismiss`,
-  `set_activation_guard`, focus restoration on window deactivation
-  (`dismiss_and_restore_if_owned`), and active-only key context/action
-  trapping.
+  `set_activation_guard`, `reload(window, cx)` (an active bar steps down and
+  gives focus back before the menus rebuild), focus restoration on window
+  deactivation (`dismiss_and_restore_if_owned`), and active-only key
+  context/action trapping.

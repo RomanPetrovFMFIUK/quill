@@ -25,7 +25,9 @@ use gpui_kit::{
     Styled, Subscription, TestAppContext, TouchEvent, VisualContext, VisualTestContext, Window,
     actions, div, point, px, size,
 };
+use quill::composer::ComposerReplyTo;
 use quill::ids::{ChatId, FileId, MessageId};
+use quill::state::InfoPanelTarget;
 use quill::telegram::envelope::{MessageContent, PhotoContent, PhotoSizeView};
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
@@ -300,12 +302,19 @@ fn open_harness(
 }
 
 fn open_quill_demo(cx: &mut TestAppContext) -> (Entity<QuillApp>, VisualTestContext) {
+    open_quill_demo_named(cx, "ready-chats")
+}
+
+fn open_quill_demo_named(
+    cx: &mut TestAppContext,
+    demo: &'static str,
+) -> (Entity<QuillApp>, VisualTestContext) {
     cx.update(gpui_kit::init);
     cx.update(bind_keys);
     cx.update(crate::ui::setup_app_menus);
     let slot = Rc::new(OnceCell::new());
     let slot_in = slot.clone();
-    let demo = ScreenshotDemo::named("ready-chats");
+    let demo = ScreenshotDemo::named(demo);
     let handle = cx.open_window(size(px(1100.), px(760.)), move |window, cx| {
         let view = cx.new(|cx| QuillApp::new_with_demo(window, cx, None, Some(demo)));
         let _ = slot_in.set(view.clone());
@@ -321,6 +330,42 @@ fn open_quill_demo(cx: &mut TestAppContext) -> (Entity<QuillApp>, VisualTestCont
     });
     draw_frames(&mut vcx);
     (app, vcx)
+}
+
+fn menu_bar_active(app: &Entity<QuillApp>, vcx: &mut VisualTestContext) -> bool {
+    app.read_with(vcx, |app, cx| app.menu_bar.read(cx).is_active())
+}
+
+fn top_layer(app: &Entity<QuillApp>, vcx: &mut VisualTestContext) -> Option<&'static str> {
+    app.read_with(vcx, |app, _| {
+        app.topmost_esc_layer().map(|layer| layer.name)
+    })
+}
+
+/// `F10` and an `Alt` tap each open the main menu bar over what is on
+/// screen, and Escape closes it again.
+fn assert_menu_bar_opens_over(app: &Entity<QuillApp>, vcx: &mut VisualTestContext, over: &str) {
+    assert!(
+        !app.read_with(vcx, |app, _| app.blocks_menu_bar_activation()),
+        "{over} must not block the menu bar"
+    );
+    vcx.simulate_keystrokes("f10");
+    draw_frames(vcx);
+    assert!(
+        menu_bar_active(app, vcx),
+        "F10 opens the menu bar over {over}"
+    );
+    vcx.simulate_keystrokes("escape");
+    draw_frames(vcx);
+    assert!(!menu_bar_active(app, vcx));
+    send_alt_tap(vcx);
+    assert!(
+        menu_bar_active(app, vcx),
+        "Alt opens the menu bar over {over}"
+    );
+    vcx.simulate_keystrokes("escape");
+    draw_frames(vcx);
+    assert!(!menu_bar_active(app, vcx));
 }
 
 fn popup_item_center(vcx: &mut VisualTestContext, label: &str) -> Point<Pixels> {
@@ -915,15 +960,26 @@ fn programmatic_dismiss_and_reload_deactivate_bar(cx: &mut TestAppContext) {
         )
     );
 
-    // reload() while Expanded cleanly resets to Inactive.
+    // reload() while Expanded resets to Inactive and gives focus back to the editor.
     vcx.update(|window, cx| editor_focus.focus(window, cx));
     draw_frames(&mut vcx);
     vcx.simulate_keystrokes("f10 down");
     draw_frames(&mut vcx);
     assert!(menu_bar.read_with(&vcx, |bar, _| bar.is_active()));
-    menu_bar.update(&mut vcx, |bar, cx| bar.reload(cx));
+    assert!(!vcx.update(|window, _| editor_focus.is_focused(window)));
+    menu_bar.update_in(&mut vcx, |bar, window, cx| bar.reload(Some(window), cx));
     draw_frames(&mut vcx);
     assert!(!menu_bar.read_with(&vcx, |bar, _| bar.is_active()));
+    assert!(vcx.update(|window, _| editor_focus.is_focused(window)));
+
+    // The rebuilt bar still activates and navigates.
+    vcx.simulate_keystrokes("f10");
+    draw_frames(&mut vcx);
+    assert!(menu_bar.read_with(&vcx, |bar, _| bar.is_active()));
+    vcx.simulate_keystrokes("escape");
+    draw_frames(&mut vcx);
+    assert!(!menu_bar.read_with(&vcx, |bar, _| bar.is_active()));
+    assert!(vcx.update(|window, _| editor_focus.is_focused(window)));
 }
 
 #[gpui_kit::test]
@@ -1614,6 +1670,180 @@ fn quill_modal_overlays_block_menu_bar_activation(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("f10");
     send_alt_tap(&mut vcx);
     assert!(!app.read_with(&vcx, |app, cx| app.menu_bar.read(cx).is_active()));
+}
+
+#[gpui_kit::test]
+fn quill_non_modal_layers_leave_menu_bar_activation_open(cx: &mut TestAppContext) {
+    let (app, mut vcx) = open_quill_demo(cx);
+    let vcx = &mut vcx;
+    let (chat, message) = app
+        .read_with(vcx, |app, _| {
+            let session = app.session()?;
+            let chat = session.open_chat_id()?;
+            let history = session.histories.get(&chat.0)?;
+            Some((chat, history.messages.values().next_back()?.id))
+        })
+        .expect("the demo opens a chat with messages");
+
+    // A pending reply.
+    app.update(vcx, |app, cx| {
+        app.chat_ui
+            .set_reply(Some(ComposerReplyTo::new(chat, message)));
+        cx.notify();
+    });
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), Some("pending-reply"));
+    assert_menu_bar_opens_over(&app, vcx, "a pending reply");
+
+    // A context menu over the reply still blocks Alt / F10.
+    app.update(vcx, |app, cx| {
+        app.message_ui.menu.open_archive(point(px(40.), px(80.)));
+        cx.notify();
+    });
+    draw_frames(vcx);
+    assert!(app.read_with(vcx, |app, _| app.blocks_menu_bar_activation()));
+    vcx.simulate_keystrokes("f10");
+    send_alt_tap(vcx);
+    assert!(!menu_bar_active(&app, vcx));
+    app.update(vcx, |app, cx| {
+        app.message_ui.menu.close_menu();
+        app.chat_ui.set_reply(None);
+        cx.notify();
+    });
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), None);
+
+    // Message selection.
+    app.update(vcx, |app, cx| {
+        app.toggle_forward_select(chat, message, false, cx);
+    });
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), Some("selection-mode"));
+    assert_menu_bar_opens_over(&app, vcx, "message selection");
+    app.update_in(vcx, |app, window, cx| app.end_selection(window, cx));
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), None);
+
+    // The chat info panel beside the conversation.
+    app.update_in(vcx, |app, window, cx| {
+        app.open_info_panel_target(InfoPanelTarget::User(11), window, cx);
+    });
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), Some("info-panel"));
+    assert_menu_bar_opens_over(&app, vcx, "the info panel");
+    app.update(vcx, |app, cx| app.close_info_panel(cx));
+    draw_frames(vcx);
+
+    // The Downloads panel.
+    app.update(vcx, |app, cx| {
+        app.chat_list.downloads_panel_open = true;
+        cx.notify();
+    });
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), Some("downloads-panel"));
+    assert_menu_bar_opens_over(&app, vcx, "the Downloads panel");
+    app.update(vcx, |app, cx| {
+        app.chat_list.downloads_panel_open = false;
+        cx.notify();
+    });
+    draw_frames(vcx);
+
+    // The global search.
+    app.update_in(vcx, |app, window, cx| app.open_search_ui(window, cx));
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), Some("search"));
+    assert_menu_bar_opens_over(&app, vcx, "the search");
+    app.update_in(vcx, |app, window, cx| app.close_search_ui(window, cx));
+    draw_frames(vcx);
+
+    // The in-chat search with its hits listed.
+    app.update_in(vcx, |app, window, cx| {
+        app.open_chat_search_ui(window, cx);
+        app.sync_chat_search_query("e", cx);
+    });
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), Some("chat-search-list"));
+    assert_menu_bar_opens_over(&app, vcx, "the in-chat search");
+}
+
+#[gpui_kit::test]
+fn quill_pending_edit_leaves_menu_bar_activation_open(cx: &mut TestAppContext) {
+    const GROUP: ChatId = ChatId(-2002);
+    let (app, mut vcx) = open_quill_demo_named(cx, "ready-composer-bars");
+    let vcx = &mut vcx;
+    app.update(vcx, |app, cx| {
+        if let Some(session) = app.demo_session.as_mut() {
+            session.open_chat(GROUP);
+        }
+        cx.notify();
+    });
+    draw_frames(vcx);
+    app.update_in(vcx, |app, window, cx| {
+        let edit = app
+            .session()
+            .and_then(|session| session.last_editable_message(GROUP));
+        assert!(edit.is_some(), "the group has an own message to edit");
+        if let Some(edit) = edit {
+            app.begin_edit(edit, window, cx);
+        }
+    });
+    draw_frames(vcx);
+    assert_eq!(top_layer(&app, vcx), Some("pending-edit"));
+    assert_menu_bar_opens_over(&app, vcx, "a message being edited");
+    assert!(app.read_with(vcx, |app, _| app.chat_ui.is_editing()));
+}
+
+#[gpui_kit::test]
+fn quill_chat_actions_respect_active_menu_bar(cx: &mut TestAppContext) {
+    let (app, mut vcx) = open_quill_demo(cx);
+    let vcx = &mut vcx;
+    let composer_focus = app.read_with(vcx, |app, cx| app.composer.read(cx).focus_handle(cx));
+    let selected_hit = |app: &Entity<QuillApp>, vcx: &mut VisualTestContext| {
+        app.read_with(vcx, |app, _| {
+            app.session()
+                .and_then(|session| session.search.chat_search.selected())
+        })
+    };
+
+    // Ctrl+F from an active bar closes it and opens the in-chat search.
+    send_alt_tap(vcx);
+    assert!(menu_bar_active(&app, vcx));
+    vcx.simulate_keystrokes("ctrl-f");
+    draw_frames(vcx);
+    assert!(!menu_bar_active(&app, vcx));
+    assert!(app.read_with(vcx, |app, _| app.chat_search_is_open()));
+    assert!(!vcx.update(|window, _| composer_focus.is_focused(window)));
+
+    // Three hits for "e", the newest selected.
+    app.update(vcx, |app, cx| app.sync_chat_search_query("e", cx));
+    draw_frames(vcx);
+    assert_eq!(selected_hit(&app, vcx), Some(0));
+
+    // The next / previous hit keys leave the hits alone while the bar is active.
+    send_alt_tap(vcx);
+    assert!(menu_bar_active(&app, vcx));
+    vcx.simulate_keystrokes("ctrl-shift-g");
+    draw_frames(vcx);
+    assert!(menu_bar_active(&app, vcx));
+    assert_eq!(selected_hit(&app, vcx), Some(0));
+    vcx.simulate_keystrokes("ctrl-g");
+    draw_frames(vcx);
+    assert!(menu_bar_active(&app, vcx));
+    assert_eq!(selected_hit(&app, vcx), Some(0));
+
+    // Ctrl+Shift+L from an active bar closes it and focuses the composer.
+    vcx.simulate_keystrokes("ctrl-shift-l");
+    draw_frames(vcx);
+    assert!(!menu_bar_active(&app, vcx));
+    assert!(vcx.update(|window, _| composer_focus.is_focused(window)));
+
+    // With the bar closed the same keys step the hits.
+    vcx.simulate_keystrokes("ctrl-shift-g");
+    draw_frames(vcx);
+    assert_eq!(selected_hit(&app, vcx), Some(1));
+    vcx.simulate_keystrokes("ctrl-g");
+    draw_frames(vcx);
+    assert_eq!(selected_hit(&app, vcx), Some(0));
 }
 
 #[gpui_kit::test]

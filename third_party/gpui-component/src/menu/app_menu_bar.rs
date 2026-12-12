@@ -139,7 +139,7 @@ impl AppMenuBar {
                 _keystroke_subscription: keystroke_subscription,
                 window_activation_sub: None,
             };
-            this.reload(cx);
+            this.rebuild_menus(cx);
             this
         })
     }
@@ -170,8 +170,18 @@ impl AppMenuBar {
         }
     }
 
-    /// Reload the menus from the app.
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    /// Reload the menus from the app. The rebuilt menus have new focus
+    /// handles, so an active bar steps down first: given its `window`, focus
+    /// goes back to what had it before the bar took it. Without one (a bar
+    /// not yet drawn in a window) the bar is simply reset.
+    pub fn reload(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(window) = window {
+            self.deactivate_and_restore(window, cx);
+        }
+        self.rebuild_menus(cx);
+    }
+
+    fn rebuild_menus(&mut self, cx: &mut Context<Self>) {
         let menu_bar = cx.entity();
         let menus: Vec<OwnedMenu> = GlobalState::global(cx)
             .app_menus()
@@ -425,56 +435,34 @@ impl AppMenuBar {
     }
 
     fn on_move_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        let rtl = LayoutDirection::global(cx).is_rtl();
-        match &self.stage {
-            MenuBarStage::Inactive => cx.propagate(),
-            MenuBarStage::Focused { index, .. } => {
-                let target = if rtl {
-                    self.next_index(*index)
-                } else {
-                    self.prev_index(*index)
-                };
-                if let Some(target) = target {
-                    self.focus_bar(target, window, cx);
-                }
-            }
-            MenuBarStage::Expanded { index, .. } => {
-                let target = if rtl {
-                    self.next_index(*index)
-                } else {
-                    self.prev_index(*index)
-                };
-                if let Some(target) = target {
-                    self.expand(target, InitialPopupSelection::First, window, cx);
-                }
-            }
-        }
+        self.step_horizontal(false, window, cx);
     }
 
     fn on_move_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        let rtl = LayoutDirection::global(cx).is_rtl();
-        match &self.stage {
-            MenuBarStage::Inactive => cx.propagate(),
-            MenuBarStage::Focused { index, .. } => {
-                let target = if rtl {
-                    self.prev_index(*index)
-                } else {
-                    self.next_index(*index)
-                };
-                if let Some(target) = target {
-                    self.focus_bar(target, window, cx);
-                }
-            }
-            MenuBarStage::Expanded { index, .. } => {
-                let target = if rtl {
-                    self.prev_index(*index)
-                } else {
-                    self.next_index(*index)
-                };
-                if let Some(target) = target {
-                    self.expand(target, InitialPopupSelection::First, window, cx);
-                }
-            }
+        self.step_horizontal(true, window, cx);
+    }
+
+    /// `Left`/`Right`: the neighbouring menu on screen (mirrored in RTL),
+    /// focused if the bar is, opened on its first item if a menu is.
+    fn step_horizontal(&mut self, move_right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (index, expanded) = match &self.stage {
+            MenuBarStage::Inactive => return cx.propagate(),
+            MenuBarStage::Focused { index, .. } => (*index, false),
+            MenuBarStage::Expanded { index, .. } => (*index, true),
+        };
+        let forward = move_right != LayoutDirection::global(cx).is_rtl();
+        let target = if forward {
+            self.next_index(index)
+        } else {
+            self.prev_index(index)
+        };
+        let Some(target) = target else {
+            return;
+        };
+        if expanded {
+            self.expand(target, InitialPopupSelection::First, window, cx);
+        } else {
+            self.focus_bar(target, window, cx);
         }
     }
 

@@ -42,6 +42,8 @@ fn is_synthetic_activate_alt(wparam: WPARAM) -> bool {
     if !matches!(virtual_key, VK_MENU | VK_LMENU | VK_RMENU) {
         return false;
     }
+    // SAFETY: GetMessageExtraInfo takes no arguments and only reads the calling thread's
+    // last-message extra info; this runs on the window thread while that message is handled.
     unsafe { GetMessageExtraInfo().0 as usize == SYNTHETIC_ACTIVATE_ALT_EXTRA_INFO }
 }
 
@@ -573,6 +575,8 @@ impl WindowsWindowInner {
     }
 
     fn handle_syschar_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
+        // SAFETY: `handle` is this window, live while its own message is dispatched; IsIconic
+        // only reads its state.
         let is_iconic = unsafe { IsIconic(handle).as_bool() };
         should_suppress_syschar(wparam, is_iconic).then_some(0)
     }

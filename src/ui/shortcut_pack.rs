@@ -126,7 +126,7 @@ impl QuillApp {
     pub(super) fn shortcut_blocked(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.pane_mode() != PaneMode::Ready
             || self.account.passcode.is_locked()
-            || (!self.windows.in_window() && self.menu_bar.read(cx).is_active())
+            || self.main_menu_bar_active(cx)
             || self.viewer.state.is_open()
             // The story viewer is the main window's: a chat window's
             // keys are its own.
