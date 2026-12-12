@@ -358,6 +358,9 @@ fn the_bar_rides_the_draft_both_ways() {
     );
     let stored = f.driver.session.draft_for(CHAT, DraftTopic::Chat).cloned();
     assert_eq!(stored.and_then(|d| d.suggested_post), Some(stars(30, 0)));
+    // TDLib answers the save; until then a reported draft is the save.
+    let extra = draft["@extra"].as_str().unwrap_or_default().to_owned();
+    f.ingest(&format!(r#"{{"@type":"ok","@extra":"{extra}"}}"#));
 
     // Another client's draft with other terms moves the bar.
     f.ingest(&format!(

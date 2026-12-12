@@ -47,7 +47,7 @@ pub use commands::{
     merge_command_menu_items,
 };
 pub use deferred_caption::{DeferredCaption, has_editable_caption, set_caption};
-pub use draft_content::DraftContent;
+pub use draft_content::{DraftContent, same_draft_message};
 pub use draft_topic::{DraftKey, DraftTopic};
 pub use edit::{
     ComposerEdit, ComposerEditKind, EDIT_MEDIA_ALBUM_ERROR, EDIT_MEDIA_INVALID_FILE, EditMediaKind,

@@ -14,6 +14,13 @@ impl Session {
         // The Edit box's Auto-translate switch is a Messages request: its
         // refusal keeps the box open with the reason.
         self.record_group_info_edit_error(err, pending);
+        // A refused draft save ends its wait: drafts reported for its slot
+        // are another client's again.
+        if let Some(p) = pending
+            && p.purpose == RequestPurpose::SetChatDraftMessage
+        {
+            self.settle_draft_save(p.id);
+        }
         // A preload that failed leaves no entry: the next pull asks again.
         if let Some(p) = pending
             && p.purpose == RequestPurpose::PreloadHistory

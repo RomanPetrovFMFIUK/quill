@@ -167,6 +167,22 @@ pub struct MessagesState {
     /// (chat, topic) slot. Remote `updateChatDraftMessage` /
     /// `updateForumTopic` must not replace it (schema comment).
     pub(crate) draft_dirty: HashSet<DraftKey>,
+    /// Quill's own `setChatDraftMessage` requests TDLib has not answered,
+    /// with the slot each one saves. TDLib reports a save as
+    /// `updateChatDraftMessage` before it answers `ok`, in its own
+    /// spelling of the text (tabs and control characters become spaces,
+    /// `\r` and some format characters go), so a draft reported for a slot
+    /// with a save out is that save coming back, never another client's
+    /// (tdesktop `History::skipCloudDraftUpdate`).
+    pub(crate) draft_saves: HashMap<RequestId, DraftKey>,
+    /// The date TDLib stamped on the newest of Quill's own saves of each
+    /// slot, read off its report while the save was out. TDLib sends a
+    /// save to the server a second later (`MIN_SAVE_DRAFT_DELAY`), and the
+    /// server's copy, or an earlier save's, can come back after the answer
+    /// in the server's spelling (trailing spaces cut): a draft dated
+    /// within `OWN_DRAFT_ECHO_SECONDS` of that date is one of those
+    /// (tdesktop `_acceptCloudDraftsAfter`).
+    pub(crate) own_draft_dates: HashMap<DraftKey, i64>,
     /// Counts remote draft changes that replaced a stored draft. A
     /// composer showing that slot compares against it to take the draft
     /// another client typed (tdesktop `HistoryWidget::applyCloudDraft`).
@@ -254,6 +270,8 @@ impl MessagesState {
             poll_voters: HashMap::new(),
             poll_stats: HashMap::new(),
             draft_dirty: HashSet::new(),
+            draft_saves: HashMap::new(),
+            own_draft_dates: HashMap::new(),
             remote_draft_revision: 0,
             draft_clears: Vec::new(),
             failed_sends: Vec::new(),

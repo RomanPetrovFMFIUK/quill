@@ -343,6 +343,7 @@ impl<S: JsonSender> ConnectDriver<S> {
         };
         match self.sender.send_json(&request) {
             Ok(()) => {
+                self.session.note_draft_save(extra, chat_id, topic);
                 let draft = content
                     .filter(|content| {
                         content.rich().is_some()

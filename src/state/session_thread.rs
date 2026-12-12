@@ -111,6 +111,14 @@ impl Session {
             self.remember_files(&message.files);
         }
         let open_chat = self.open_chat_id();
+        // `messageThreadInfo.draft_message`: the thread's own draft. An
+        // unsaved composer edit or a save in flight for this thread (a
+        // re-resolve while typing) wins over TDLib's copy.
+        let keeps_draft = self.keeps_local_draft(
+            info.chat_id,
+            crate::composer::DraftTopic::Thread(info.message_thread_id),
+            info.draft.as_ref(),
+        );
         let Some(thread) = self.threads.thread.as_mut() else {
             return;
         };
@@ -119,15 +127,7 @@ impl Session {
         }
         thread.chat_id = info.chat_id;
         thread.thread_id = info.message_thread_id;
-        // `messageThreadInfo.draft_message`: the thread's own draft. An
-        // unsaved composer edit for this thread (a re-resolve while
-        // typing) wins over TDLib's copy.
-        let slot = crate::composer::DraftTopic::Thread(info.message_thread_id);
-        if !self
-            .messages
-            .draft_dirty
-            .contains(&slot.key(info.chat_id.0))
-        {
+        if !keeps_draft {
             thread.draft = info.draft;
         }
         thread.unread_count = info.unread_message_count.max(0);

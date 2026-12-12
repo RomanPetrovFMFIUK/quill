@@ -51,6 +51,8 @@ impl Session {
             self.calls.add_people_search = ShareSearch::default();
             self.calls.clear_invite_results();
             self.messages.forwards.clear();
+            self.messages.draft_saves.clear();
+            self.messages.own_draft_dates.clear();
         }
         if matches!(state, AuthorizationState::LoggingOut) {
             self.settle_account_requests();
