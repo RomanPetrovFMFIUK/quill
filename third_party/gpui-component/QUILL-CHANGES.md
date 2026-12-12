@@ -336,7 +336,8 @@ Changed by the Quill project in 2026 (`src/menu/app_menu_bar.rs`,
   fires in the menu bar's own window while hidden, `aria_size_of_set` on
   `Role::MenuBar`, `HasPopup::Menu` + `position_in_set` on top-level `Button`
   items (replacing `aria_expanded`), `is_active`, `dismiss`,
-  `set_activation_guard`, `reload(window, cx)` (an active bar steps down and
-  gives focus back before the menus rebuild), focus restoration on window
+  `set_activation_guard`, `reload(Option<&mut Window>, cx)` (given its window,
+  an active bar steps down and gives focus back before the menus rebuild;
+  without one the bar just resets), focus restoration on window
   deactivation (`dismiss_and_restore_if_owned`), and active-only key
   context/action trapping.
