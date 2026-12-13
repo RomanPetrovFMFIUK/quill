@@ -111,10 +111,15 @@ impl<T: Copy> Pull<T> {
     /// Follow the fingers; `true` when this passes the threshold.
     fn travel(&mut self, along: f32, now: u64) -> bool {
         self.along += along;
-        if matches!(self.offer.look, Look::Arrow) {
-            let value = self.along / (THRESHOLD * ARROW_SPEED);
-            // The range is one wide: keep the value inside it.
-            self.floor = self.floor.max(value - 1.0).min(value);
+        match self.offer.look {
+            // A row never goes past its place: backing off further leaves
+            // no debt to pull back first.
+            Look::Row => self.along = self.along.max(0.0),
+            Look::Arrow => {
+                let value = self.along / (THRESHOLD * ARROW_SPEED);
+                // The range is one wide: keep the value inside it.
+                self.floor = self.floor.max(value - 1.0).min(value);
+            }
         }
         let ratio = self.ratio();
         match self.reached_ms {
@@ -199,8 +204,9 @@ impl<T> Default for SectionSwipe<T> {
 
 impl<T: Copy> SectionSwipe<T> {
     /// Feed one precise scroll event with its raw deltas in px (positive
-    /// `dx` moves the content right). `offer` is asked once per gesture,
-    /// when its direction is known.
+    /// `dx` moves the content right). `offer` is asked when the gesture's
+    /// direction is known, and again when the fingers turn back before
+    /// the gesture locks.
     pub fn feed(
         &mut self,
         phase: Phase,
@@ -266,14 +272,43 @@ impl<T: Copy> SectionSwipe<T> {
                 Fed::NOTHING
             }
             Stage::Leaning(pull) => {
-                pull.along += along(pull.direction, dx);
-                pull.across += dy * WHEEL_SLOW;
-                let lead = pull.along.abs() - pull.across.abs();
-                if lead > ORIENTATION_MARGIN {
-                    self.stage = Stage::Pulling(*pull);
-                } else if lead < -ORIENTATION_MARGIN {
-                    self.stage = Stage::Elsewhere;
+                let mut next = *pull;
+                next.along += along(next.direction, dx);
+                next.across += dy * WHEEL_SLOW;
+                if next.along < 0.0 {
+                    // The fingers turned back before the gesture locked:
+                    // the other way is asked about, never locked backwards.
+                    let direction = match next.direction {
+                        Direction::Left => Direction::Right,
+                        Direction::Right => Direction::Left,
+                    };
+                    let Some(offer) = offer(direction) else {
+                        self.stage = Stage::Elsewhere;
+                        return Fed::NOTHING;
+                    };
+                    next.offer = offer;
+                    next.direction = direction;
+                    next.along = -next.along;
                 }
+                let lead = next.along - next.across.abs();
+                if lead > ORIENTATION_MARGIN {
+                    // The travel that locked the gesture is the pull's
+                    // first: it may pass the threshold already.
+                    let travel = std::mem::replace(&mut next.along, 0.0);
+                    let haptic = next.travel(travel, now);
+                    self.stage = Stage::Pulling(next);
+                    return Fed {
+                        consumed: true,
+                        redraw: true,
+                        haptic,
+                        fire: None,
+                    };
+                }
+                self.stage = if lead < -ORIENTATION_MARGIN {
+                    Stage::Elsewhere
+                } else {
+                    Stage::Leaning(next)
+                };
                 Fed::NOTHING
             }
             Stage::Pulling(pull) => {
@@ -288,6 +323,12 @@ impl<T: Copy> SectionSwipe<T> {
             Stage::Released { last_ms } => {
                 if now.saturating_sub(*last_ms) >= MOMENTUM_GAP_MS {
                     self.stage = Stage::Idle;
+                    return Fed::NOTHING;
+                }
+                // A smooth-scrolling mouse has no phases: a purely
+                // vertical scroll right after a swipe is the list's, and
+                // does not keep the momentum window open.
+                if dx == 0.0 && dy != 0.0 {
                     return Fed::NOTHING;
                 }
                 *last_ms = now;
@@ -414,9 +455,126 @@ mod tests {
         swipe.feed(Phase::Started, 0.0, 0.0, 0, both);
         assert!(!swipe.feed(Phase::Moved, dx.signum(), 0.0, 8, both).consumed);
         let step = dx.signum() * 10.0;
-        assert!(!swipe.feed(Phase::Moved, step, 0.0, 16, both).consumed);
+        let fed = swipe.feed(Phase::Moved, step, 0.0, 16, both);
+        assert!(
+            fed.consumed && fed.redraw,
+            "the locking event is the pull's"
+        );
         assert!(swipe.pulling());
         swipe
+    }
+
+    /// Only a left swipe has something to do.
+    fn left_only(direction: Direction) -> Option<Offer<u8>> {
+        (direction == Direction::Left).then_some(ROW)
+    }
+
+    #[test]
+    fn a_cancel_before_the_fingers_move_leaves_nothing_armed() {
+        // `MayBegin` then `Cancelled`: the fingers rested and lifted.
+        let mut swipe = SectionSwipe::default();
+        swipe.feed(Phase::Started, 0.0, 0.0, 0, both);
+        assert_eq!(
+            swipe.feed(Phase::Cancelled, 0.0, 0.0, 8, both),
+            Fed::NOTHING
+        );
+        // A phaseless smooth-scroll mouse later never swipes.
+        for t in 2..10 {
+            assert!(!swipe.feed(Phase::Moved, -100.0, 0.0, t * 8, both).consumed);
+        }
+        assert!(!swipe.pulling());
+        assert_eq!(swipe.shown(80), None);
+    }
+
+    #[test]
+    fn a_cancel_mid_pull_springs_back_and_frees_the_wheel() {
+        let mut swipe = locked(-1.0);
+        swipe.feed(Phase::Moved, -ROW_FULL, 0.0, 24, both);
+        let fed = swipe.feed(Phase::Cancelled, 0.0, 0.0, 32, both);
+        assert!(fed.redraw && !fed.consumed && fed.fire.is_none());
+        assert!(!swipe.pulling());
+        assert!(swipe.animating(40), "the row springs back");
+        assert!(!swipe.feed(Phase::Moved, -50.0, 0.0, 48, both).consumed);
+        assert_eq!(swipe.feed(Phase::Ended, 0.0, 0.0, 56, both).fire, None);
+    }
+
+    #[test]
+    fn turning_back_before_the_lock_asks_the_other_way() {
+        let mut swipe = SectionSwipe::default();
+        swipe.feed(Phase::Started, 0.0, 0.0, 0, both);
+        swipe.feed(Phase::Moved, -1.0, 0.0, 8, both);
+        let fed = swipe.feed(Phase::Moved, 20.0, 0.0, 16, both);
+        assert!(fed.consumed && fed.redraw);
+        let shown = swipe.shown(16).unwrap();
+        assert_eq!((shown.direction, shown.target), (Direction::Right, 2));
+        swipe.feed(Phase::Moved, ARROW_FULL, 0.0, 24, both);
+        assert_eq!(swipe.feed(Phase::Ended, 0.0, 0.0, 32, both).fire, Some(2));
+    }
+
+    #[test]
+    fn turning_back_to_nothing_leaves_the_gesture_to_the_list() {
+        let mut swipe = SectionSwipe::default();
+        swipe.feed(Phase::Started, 0.0, 0.0, 0, left_only);
+        swipe.feed(Phase::Moved, -1.0, 0.0, 8, left_only);
+        for t in 2..10 {
+            let fed = swipe.feed(Phase::Moved, 50.0, 0.0, t * 8, left_only);
+            assert_eq!(fed, Fed::NOTHING);
+        }
+        assert!(!swipe.pulling());
+        assert_eq!(swipe.feed(Phase::Ended, 0.0, 0.0, 90, left_only).fire, None);
+    }
+
+    #[test]
+    fn one_fast_event_locks_and_passes_the_threshold_at_once() {
+        let mut swipe = SectionSwipe::default();
+        swipe.feed(Phase::Started, 0.0, 0.0, 0, both);
+        swipe.feed(Phase::Moved, -1.0, 0.0, 8, both);
+        let fed = swipe.feed(Phase::Moved, -ROW_FULL * 1.5, 0.0, 16, both);
+        assert!(fed.consumed && fed.redraw && fed.haptic);
+        assert!(swipe.animating(16), "the reach bounce runs");
+        assert_eq!(swipe.feed(Phase::Ended, 0.0, 0.0, 24, both).fire, Some(1));
+    }
+
+    #[test]
+    fn an_arrow_locked_past_the_threshold_counts_back_off_from_there() {
+        let mut swipe = SectionSwipe::default();
+        swipe.feed(Phase::Started, 0.0, 0.0, 0, both);
+        swipe.feed(Phase::Moved, 1.0, 0.0, 8, both);
+        assert!(
+            swipe
+                .feed(Phase::Moved, ARROW_FULL * 6.0, 0.0, 16, both)
+                .haptic
+        );
+        swipe.feed(Phase::Moved, -ARROW_FULL * 0.5, 0.0, 24, both);
+        let ratio = swipe.shown(24).unwrap().ratio;
+        assert!((ratio - 0.5).abs() < 1e-3, "{ratio}");
+    }
+
+    #[test]
+    fn a_row_pushed_past_its_place_owes_nothing() {
+        let mut swipe = locked(-1.0);
+        swipe.feed(Phase::Moved, ROW_FULL * 2.0, 0.0, 24, both);
+        assert_eq!(swipe.shown(24), None);
+        swipe.feed(Phase::Moved, -ROW_FULL * 0.5, 0.0, 32, both);
+        let ratio = swipe.shown(32).unwrap().ratio;
+        assert!((ratio - 0.5).abs() < 1e-3, "{ratio}");
+    }
+
+    #[test]
+    fn a_vertical_mouse_scroll_after_a_swipe_is_the_lists() {
+        let mut swipe = locked(1.0);
+        swipe.feed(Phase::Moved, ARROW_FULL, 0.0, 24, both);
+        assert!(swipe.feed(Phase::Ended, 0.0, 0.0, 32, both).fire.is_some());
+        assert!(!swipe.feed(Phase::Moved, 0.0, 30.0, 40, both).consumed);
+        // Sideways momentum is still the swipe's.
+        assert!(swipe.feed(Phase::Moved, 60.0, 0.0, 48, both).consumed);
+        // Vertical scrolls do not keep the momentum window open.
+        assert!(!swipe.feed(Phase::Moved, 0.0, 30.0, 300, both).consumed);
+        assert!(
+            !swipe
+                .feed(Phase::Moved, 60.0, 0.0, 48 + MOMENTUM_GAP_MS, both)
+                .consumed
+        );
     }
 
     #[test]
@@ -520,6 +678,7 @@ mod tests {
         swipe.feed(Phase::Moved, ARROW_FULL, 0.0, 24, both);
         let fed = swipe.feed(Phase::Cancelled, 0.0, 0.0, 32, both);
         assert!(fed.redraw && fed.fire.is_none());
+        assert!(!swipe.pulling());
 
         let mut swipe = locked(1.0);
         swipe.feed(Phase::Moved, ARROW_FULL, 0.0, 24, both);

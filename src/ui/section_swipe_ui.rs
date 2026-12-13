@@ -79,6 +79,13 @@ impl SwipeUi {
         at.saturating_duration_since(epoch).as_millis() as u64
     }
 
+    /// Spring back a pull whose end will not come here. Returns whether
+    /// one was on screen.
+    fn cancel(&mut self, at: Instant) -> bool {
+        let now = self.now(at);
+        self.machine.cancel(now)
+    }
+
     fn animating(&self, at: Instant) -> bool {
         self.epoch.is_some_and(|epoch| {
             let gone = at.saturating_duration_since(epoch);
@@ -122,6 +129,30 @@ impl QuillApp {
         self.chat_ui.section_swipe = SwipeUi::default();
         self.chat_list.section_swipe = SwipeUi::default();
         self.chat_list.forum_swipe = SwipeUi::default();
+    }
+
+    /// Each window's frame: a window that lost focus may never see its
+    /// gesture's end (Cmd+Tab, Alt+Tab, the system taking the touch), so
+    /// its swipes spring back and run nothing. A chat window swipes only
+    /// over its history; the list and the forum column are the main
+    /// window's.
+    pub(super) fn cancel_unfocused_section_swipes(&mut self, window: &Window, cx: &App) {
+        if focused(window) {
+            return;
+        }
+        let at = cx.background_executor().now();
+        let surfaces: &[SwipeSurface] = if self.windows.scope.is_some() {
+            &[SwipeSurface::History]
+        } else {
+            &[
+                SwipeSurface::History,
+                SwipeSurface::ChatList,
+                SwipeSurface::ForumColumn,
+            ]
+        };
+        for surface in surfaces {
+            self.swipe_ui_mut(*surface).cancel(at);
+        }
     }
 
     fn notify_swipe(&self, surface: SwipeSurface, cx: &mut Context<Self>) {
@@ -199,9 +230,10 @@ impl QuillApp {
         };
         let at = cx.background_executor().now();
         let now = self.swipe_ui_mut(surface).now(at);
-        if !inside {
+        if !inside || !focused(window) {
             // The pointer left, so the end will not come here
-            // (`QEvent::Leave`).
+            // (`QEvent::Leave`); a window without the focus swipes not at
+            // all, since its frames let go of a swipe at once.
             if self.swipe_ui_mut(surface).machine.cancel(now) {
                 self.notify_swipe(surface, cx);
             }
@@ -250,7 +282,7 @@ impl QuillApp {
         cx: &App,
     ) -> Option<Offer<SwipeTarget>> {
         match surface {
-            SwipeSurface::History => self.history_swipe_offer(direction, position),
+            SwipeSurface::History => self.history_swipe_offer(direction, position, window),
             SwipeSurface::ChatList => self.list_swipe_offer(direction, position),
             SwipeSurface::ForumColumn => self.forum_swipe_offer(direction, window, cx),
         }
@@ -260,6 +292,7 @@ impl QuillApp {
         &self,
         direction: Direction,
         position: Point<Pixels>,
+        window: &Window,
     ) -> Option<Offer<SwipeTarget>> {
         // A message or text drag holds the pointer.
         if self.message_ui.selection_drag.is_some() {
@@ -280,10 +313,13 @@ impl QuillApp {
             return None;
         }
         if direction == Direction::Right {
-            // A chat's own window has nothing behind it but a thread.
-            return (self.windows.scope.is_none() || self.thread_active())
-                .then(|| arrow(SwipeTarget::Back))
-                .flatten();
+            // A chat's own window has nothing behind it but a thread, or
+            // the topics a narrow forum window hides behind a topic.
+            return (self.windows.scope.is_none()
+                || self.thread_active()
+                || self.window_topic_back(window))
+            .then(|| arrow(SwipeTarget::Back))
+            .flatten();
         }
         if service || self.selecting_in(chat) {
             return None;
@@ -301,7 +337,7 @@ impl QuillApp {
             return None;
         }
         (self.swipe_can_reply_here(message.chat_id, message.id)
-            || self.reply_elsewhere_allowed(message.chat_id, message.id))
+            || self.swipe_can_reply_elsewhere(message.chat_id, message.id))
         .then_some(Offer {
             target: SwipeTarget::Reply {
                 chat: message.chat_id,
@@ -326,6 +362,61 @@ impl QuillApp {
                     .get(chat, message)
                     .is_none_or(|actions| actions.can_be_replied)
         })
+    }
+
+    /// "Reply in Another Chat": the chat allows it, and TDLib, when it has
+    /// been asked about this message, too (as in the message menu).
+    fn swipe_can_reply_elsewhere(&self, chat: ChatId, message: MessageId) -> bool {
+        self.reply_elsewhere_allowed(chat, message)
+            && self.session().is_some_and(|session| {
+                session
+                    .messages
+                    .menu_actions
+                    .get(chat, message)
+                    .is_none_or(|actions| actions.can_be_replied_in_another_chat)
+            })
+    }
+
+    /// The message a reply swipe was let go on is still there: its chat
+    /// open, its row shown, and it is not deleted.
+    fn swipe_reply_still_shown(&self, chat: ChatId, row: MessageId, message: MessageId) -> bool {
+        self.open_chat_id() == Some(chat)
+            && self
+                .session()
+                .is_some_and(|session| !session.message_deleted(chat, message))
+            && self
+                .history
+                .rows
+                .iter()
+                .any(|shown| shown.first_id() == Some(row) && shown.message(message).is_some())
+    }
+
+    /// A chat window of a forum, too narrow for the topics beside the
+    /// conversation, shows a topic: back goes to the topics, as the topic
+    /// strip's button does. (The main window decides in `step_back`.)
+    fn window_topic_back(&self, window: &Window) -> bool {
+        self.windows.scope.is_some()
+            && self
+                .session()
+                .is_some_and(|session| session.open_forum_topic().is_some())
+            && self.forum_column_layout(window) == ForumColumn::Replacing
+    }
+
+    /// A folder swipe let go on is still for the chats tab's plain list,
+    /// and its folder still exists.
+    fn swipe_folder_still_there(&self, folder: Option<i32>) -> bool {
+        self.chat_list.tab == SidebarTab::Chats
+            && self.chat_list.view.filter() == ChatListFilter::All
+            && folder.is_none_or(|id| {
+                self.session().is_some_and(|session| {
+                    session
+                        .chat_list
+                        .folder_order()
+                        .tabs()
+                        .into_iter()
+                        .any(|tab| tab.folder_id() == Some(id))
+                })
+            })
     }
 
     /// The history row painted under `position`.
@@ -411,22 +502,34 @@ impl QuillApp {
         cx: &mut Context<Self>,
     ) {
         match target {
-            SwipeTarget::Reply { chat, message, .. } => {
+            SwipeTarget::Reply { chat, row, message } => {
+                if !self.swipe_reply_still_shown(chat, row, message) {
+                    return;
+                }
                 if self.swipe_can_reply_here(chat, message) {
                     self.begin_reply_from_message(chat, message, window, cx);
-                } else {
+                } else if self.swipe_can_reply_elsewhere(chat, message) {
                     self.begin_reply_elsewhere(chat, message, window, cx);
                 }
             }
             SwipeTarget::Back if self.thread_active() => self.leave_thread_view(window, cx),
-            SwipeTarget::Back => self.step_back(window, cx),
+            SwipeTarget::Back if self.windows.scope.is_none() => self.step_back(window, cx),
+            SwipeTarget::Back => {
+                if self.window_topic_back(window) {
+                    self.deselect_topic_ui(cx);
+                }
+            }
             SwipeTarget::MainMenu => self.set_main_menu_open(true, window, cx),
             SwipeTarget::LeaveFilter => {
                 let folder = self.chat_list.view.folder();
                 self.set_chat_list_view(ChatListFilter::All, folder);
                 cx.notify();
             }
-            SwipeTarget::Folder(folder) => self.open_folder_tab(folder, cx),
+            SwipeTarget::Folder(folder) => {
+                if self.swipe_folder_still_there(folder) {
+                    self.open_folder_tab(folder, cx);
+                }
+            }
             SwipeTarget::LeaveForum { forum, peek: true } => {
                 self.history.forum_peek = ForumPeek::Chats { forum };
                 cx.notify();
@@ -454,19 +557,14 @@ impl QuillApp {
             return row;
         };
         let size = REPLY_CIRCLE * (1. + shown.bounce);
+        // The icon comes first, so it paints under the row and the row
+        // uncovers it as it slides.
         div()
             .relative()
             .w_full()
             .child(
                 div()
-                    .debug_selector(|| "swipe-reply-row".into())
-                    .relative()
-                    .left(px(-shown.shift))
-                    .w_full()
-                    .child(row),
-            )
-            .child(
-                div()
+                    .debug_selector(|| "swipe-reply-circle".into())
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -479,8 +577,21 @@ impl QuillApp {
                             .child(white_icon(IconName::Reply, 16.)),
                     ),
             )
+            .child(
+                div()
+                    .debug_selector(|| "swipe-reply-row".into())
+                    .relative()
+                    .left(px(-shown.shift))
+                    .w_full()
+                    .child(row),
+            )
             .into_any_element()
     }
+}
+
+/// The window has the focus (or a screenshot demo says to assume it).
+fn focused(window: &Window) -> bool {
+    window.is_window_active() || super::frame_clock::assume_active()
 }
 
 fn circle(size: f32) -> Div {
