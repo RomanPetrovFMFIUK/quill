@@ -165,6 +165,7 @@ impl QuillApp {
             .flex()
             .flex_col()
             .min_w_0()
+            .child(swipe.listen)
             .child(
                 div()
                     .flex()
@@ -225,7 +226,7 @@ impl QuillApp {
                     .overflow_y_scroll()
                     .child(self.forum_topics_pane(open, cx)),
             )
-            .child(swipe);
+            .child(swipe.over);
         crate::ui::chrome::frames::side_column(
             slot,
             column,

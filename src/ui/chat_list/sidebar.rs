@@ -393,7 +393,11 @@ impl QuillApp {
         let rows = self.folder_slide_rows(rows, window, cx);
         // Over the empty state too: an empty folder can be swiped away.
         let swipe = self.section_swipe_layer(SwipeSurface::ChatList, cx);
-        let body = body.relative().child(rows).child(swipe);
+        let body = body
+            .relative()
+            .child(swipe.listen)
+            .child(rows)
+            .child(swipe.over);
         self.chat_list_header_over(list, body.into_any_element(), cx)
     }
 

@@ -7,7 +7,8 @@
 //! wheel branch). The first horizontal travel fixes the direction and asks
 //! what it would do there; the gesture then locks horizontal or vertical.
 //! A vertical one, or one with nothing to do, is left to the list. Letting
-//! go past the threshold runs the target, otherwise the pull springs back.
+//! go of a pull that reached the threshold runs the target, otherwise it
+//! springs back.
 //! Time is passed in as milliseconds, so every step is deterministic.
 #![deny(clippy::indexing_slicing)]
 
@@ -17,7 +18,9 @@ use crate::chat_swipe::{MAX_RATIO, Phase, SLIDE_MS, THRESHOLD, WHEEL_SLOW, exact
 const ARROW_SPEED: f32 = 0.35;
 /// `kOrientationThreshold`, in slowed units.
 const ORIENTATION_MARGIN: f32 = 1.0;
-/// `kResetReachedOn`: the reach bounce re-arms below this ratio.
+/// `kResetReachedOn`: a pull that reached the threshold counts as reached
+/// until it backs off below this ratio. Fingers that rest or lift roll back a
+/// little, so the release asks this and not for the full ratio.
 const RESET_REACHED_ON: f32 = 0.95;
 /// `kBounceDuration`: the reach animation.
 const REACH_MS: u64 = 500;
@@ -59,7 +62,7 @@ pub struct Fed<T> {
     pub redraw: bool,
     /// The swipe has just passed the threshold.
     pub haptic: bool,
-    /// The swipe was let go past the threshold: do this.
+    /// The swipe was let go while it counted as reached: do this.
     pub fire: Option<T>,
 }
 
@@ -96,7 +99,8 @@ struct Pull<T> {
     /// Where an arrow's ratio counts from. It slides with the pull
     /// (`RatioRange`), so backing off one threshold from any point cancels.
     floor: f32,
-    /// When the threshold was passed; `None` below it.
+    /// When the threshold was passed; `None` before that and after backing
+    /// off below `RESET_REACHED_ON`.
     reached_ms: Option<u64>,
 }
 
@@ -351,7 +355,7 @@ impl<T: Copy> SectionSwipe<T> {
         self.stage = Stage::Released { last_ms: now };
         Fed {
             redraw: true,
-            fire: (pull.ratio() >= 1.0).then_some(pull.offer.target),
+            fire: pull.reached_ms.map(|_| pull.offer.target),
             ..Fed::NOTHING
         }
     }
@@ -607,6 +611,36 @@ mod tests {
         );
         assert_eq!(shown.ratio, 1.0);
         assert_eq!(swipe.feed(Phase::Ended, 0.0, 0.0, 32, both).fire, Some(2));
+    }
+
+    /// A recorded Windows touchpad: fingers that stop or lift roll back, and
+    /// the end came at ratios from 0.967 to 0.997.
+    #[test]
+    fn fingers_that_roll_back_a_little_still_fire() {
+        let mut arrow = locked(1.0);
+        arrow.feed(Phase::Moved, ARROW_FULL * 6.0, 0.0, 24, both);
+        arrow.feed(Phase::Moved, -ARROW_FULL * 0.033, 0.0, 32, both);
+        assert!(arrow.shown(32).unwrap().ratio < 1.0);
+        assert_eq!(arrow.feed(Phase::Ended, 0.0, 0.0, 40, both).fire, Some(2));
+
+        let mut row = locked(-1.0);
+        row.feed(Phase::Moved, -ROW_FULL, 0.0, 24, both);
+        // `locked` already travelled 0.04 of a row.
+        row.feed(Phase::Moved, ROW_FULL * 0.073, 0.0, 32, both);
+        assert!(row.shown(32).unwrap().ratio < 1.0);
+        assert_eq!(row.feed(Phase::Ended, 0.0, 0.0, 40, both).fire, Some(1));
+
+        // Never reached, however close.
+        let mut short = locked(1.0);
+        // `locked` already travelled 0.11 of an arrow.
+        short.feed(Phase::Moved, ARROW_FULL * 0.85, 0.0, 24, both);
+        assert!(short.shown(24).unwrap().ratio > 0.95);
+        assert_eq!(short.feed(Phase::Ended, 0.0, 0.0, 32, both).fire, None);
+        // Reached, then backed off past the reset.
+        let mut back = locked(1.0);
+        back.feed(Phase::Moved, ARROW_FULL * 6.0, 0.0, 24, both);
+        back.feed(Phase::Moved, -ARROW_FULL * 0.1, 0.0, 32, both);
+        assert_eq!(back.feed(Phase::Ended, 0.0, 0.0, 40, both).fire, None);
     }
 
     #[test]

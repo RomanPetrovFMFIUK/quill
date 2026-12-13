@@ -8,8 +8,8 @@ use crate::ui::shell::QuillShell;
 use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext, Entity, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    TouchPhase, VisualTestContext, point, px, size,
+    AppContext, Entity, Modifiers, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, TouchPhase, VisualTestContext, point, px, size,
 };
 use quill::chat_swipe::SwipeAction;
 use quill::diagnostics::{DiagnosticSink, MemorySink};
@@ -164,6 +164,81 @@ fn a_right_swipe_over_the_history_goes_back(cx: &mut TestAppContext) {
     wheel(vcx, at, TouchPhase::Ended, 0., 0.);
     frames(vcx);
     assert_eq!(open_chat(&app, vcx), None);
+}
+
+/// Fills the open chat past the window, so the list's bounce takes the
+/// wheel.
+fn a_long_chat(app: &Entity<QuillApp>, cx: &mut VisualTestContext) {
+    app.update(cx, |app, cx| {
+        let session = app.demo_session.as_mut().expect("demo session");
+        let chat = session.open_chat_id().expect("an open chat").0;
+        let sink: Arc<dyn DiagnosticSink> = Arc::new(MemorySink::new());
+        let seq = AtomicU64::new(session.last_seq);
+        for i in 0..40 {
+            let json = format!(
+                r#"{{"@type":"updateNewMessage","message":{{"id":{},"chat_id":{chat},"sender_id":{{"@type":"messageSenderChat","chat_id":{chat}}},"is_outgoing":false,"date":{},"content":{{"@type":"messageText","text":{{"@type":"formattedText","text":"Message {i} with enough words to make a row","entities":[]}}}}}}}}"#,
+                1_000 + i,
+                1_690_000_000 + i * 600
+            );
+            let owned = quill::telegram::client::copy_and_parse(&json, &seq, &sink).expect("parsed");
+            session.apply(owned);
+        }
+        cx.notify();
+    });
+    for _ in 0..4 {
+        frames(cx);
+    }
+}
+
+/// A list that scrolls takes the wheel events it could scroll for, the
+/// fingers' zero-delta end included (`scroll_bounce.rs`), so the swipe
+/// listens before it. The test window paints the list in another order
+/// than a real one, so this guards the long chat, not the order itself.
+#[gpui_kit::test]
+fn a_right_swipe_over_a_long_chat_goes_back(cx: &mut TestAppContext) {
+    let (app, mut vcx) = new_app(cx);
+    let vcx = &mut vcx;
+    a_long_chat(&app, vcx);
+    let (_, at) = a_message(&app, vcx);
+    // Past the newest message: the bottom edge stretches and is let go.
+    wheel(vcx, at, TouchPhase::Started, 0., 0.);
+    for _ in 0..6 {
+        wheel(vcx, at, TouchPhase::Moved, 0., -40.);
+    }
+    wheel(vcx, at, TouchPhase::Ended, 0., 0.);
+    drag(vcx, at, 140.);
+    frames(vcx);
+    assert!(vcx.debug_bounds("section-swipe-arrow").is_some());
+    wheel(vcx, at, TouchPhase::Ended, 0., 0.);
+    frames(vcx);
+    assert_eq!(open_chat(&app, vcx), None);
+}
+
+#[gpui_kit::test]
+fn a_pull_whose_end_was_lost_goes_back_when_the_pointer_moves(cx: &mut TestAppContext) {
+    let (app, mut vcx) = new_app(cx);
+    let vcx = &mut vcx;
+    let chat = open_chat(&app, vcx);
+    let (_, at) = a_message(&app, vcx);
+    let pulling = |app: &Entity<QuillApp>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, _| app.chat_ui.section_swipe.pulling())
+    };
+    let pointer = |cx: &mut VisualTestContext, dx: f32| {
+        cx.simulate_event(MouseMoveEvent {
+            position: at + point(px(dx), px(0.)),
+            ..Default::default()
+        });
+    };
+    drag(vcx, at, 140.);
+    frames(vcx);
+    // The system repeats the position while the fingers rest.
+    pointer(vcx, 1.);
+    assert!(pulling(&app, vcx));
+    pointer(vcx, 30.);
+    assert!(!pulling(&app, vcx));
+    wheel(vcx, at, TouchPhase::Ended, 0., 0.);
+    frames(vcx);
+    assert_eq!(open_chat(&app, vcx), chat);
 }
 
 #[gpui_kit::test]

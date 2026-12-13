@@ -23,6 +23,8 @@ use quill::chat_swipe::{Phase, SwipeAction};
 use quill::ids::{ChatId, MessageId};
 use quill::section_swipe::{Direction, Look, Offer, SectionSwipe, Shown};
 use quill::state::ForumColumn;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Instant;
 
 /// tdesktop's 150 px `swipeBackSize` box less a quarter on each side.
@@ -33,6 +35,9 @@ const HIDDEN_START: f32 = 1.1;
 const HIDDEN_ARMED: f32 = 0.5;
 /// The reply icon the sliding message uncovers.
 const REPLY_CIRCLE: f32 = 32.;
+/// How far, px, the pointer travels before a pull counts as left behind;
+/// the system may repeat or jitter its position under resting fingers.
+const POINTER_LEFT: f32 = 4.;
 
 /// Where a swipe happens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,12 +69,22 @@ pub(super) enum SwipeTarget {
     },
 }
 
+/// What [`QuillApp::section_swipe_layer`] lays around a list.
+pub(super) struct SwipeLayer {
+    /// Painted before the list.
+    pub listen: AnyElement,
+    /// Painted over the list.
+    pub over: AnyElement,
+}
+
 /// The swipe of one surface. The history's belongs to the chat shown
 /// (`ChatUi`), the list's to the account's chat list.
 #[derive(Default)]
 pub(super) struct SwipeUi {
     machine: SectionSwipe<SwipeTarget>,
     epoch: Option<Instant>,
+    /// Where the pointer was at the last wheel event.
+    pointer: Point<Pixels>,
 }
 
 impl SwipeUi {
@@ -84,6 +99,11 @@ impl SwipeUi {
     fn cancel(&mut self, at: Instant) -> bool {
         let now = self.now(at);
         self.machine.cancel(now)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pulling(&self) -> bool {
+        self.machine.pulling()
     }
 
     fn animating(&self, at: Instant) -> bool {
@@ -163,12 +183,13 @@ impl QuillApp {
         }
     }
 
-    /// The arrow and the wheel listener of `surface`, laid over it.
+    /// The swipe of `surface`: its listeners, which go before the list, and
+    /// the arrow with the hitbox they ask, laid over it.
     pub(super) fn section_swipe_layer(
         &self,
         surface: SwipeSurface,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> SwipeLayer {
         let at = cx.background_executor().now();
         if self.swipe_ui(surface).animating(at) {
             self.request_animation_tick(60, cx);
@@ -178,21 +199,51 @@ impl QuillApp {
             .shown(at)
             .filter(|shown| matches!(shown.look, Look::Arrow))
             .map(swipe_arrow);
-        div()
+        let hitbox = Rc::new(Cell::new(None));
+        let set = hitbox.clone();
+        let over = div()
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .child(self.section_swipe_listener(surface, cx))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let id = window.insert_hitbox(bounds, HitboxBehavior::Normal).id;
+                        set.set(Some(id));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
             .children(arrow)
-            .into_any_element()
+            .into_any_element();
+        SwipeLayer {
+            listen: self.section_swipe_listener(surface, hitbox, cx),
+            over,
+        }
     }
 
-    fn section_swipe_listener(&self, surface: SwipeSurface, cx: &mut Context<Self>) -> AnyElement {
+    /// Capture runs in paint order, and a list's bounce takes every wheel
+    /// event it could scroll for, the fingers' zero-delta end included. The
+    /// listeners are painted before the list so the swipe sees the end; the
+    /// hitbox they ask is the layer's over the list, so the rows cannot
+    /// hide the swipe from them (all of a frame prepaints before it paints).
+    fn section_swipe_listener(
+        &self,
+        surface: SwipeSurface,
+        hitbox: Rc<Cell<Option<HitboxId>>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let app = cx.weak_entity();
         canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, hitbox, window, _| {
-                let app = app.clone();
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let Some(hitbox) = hitbox.get() else {
+                    return;
+                };
+                let (app, moves) = (app.clone(), app.clone());
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
@@ -207,12 +258,40 @@ impl QuillApp {
                         cx.stop_propagation();
                     }
                 });
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = moves.update(cx, |this, cx| {
+                            this.section_swipe_pointer(surface, event.position, cx)
+                        });
+                    }
+                });
             },
         )
         .absolute()
-        .inset_0()
-        .size_full()
+        .size_0()
         .into_any_element()
+    }
+
+    /// Two fingers hold the pointer still while they pull. When it travels,
+    /// they have lifted and the end was lost: put the pull back.
+    fn section_swipe_pointer(
+        &mut self,
+        surface: SwipeSurface,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let at = cx.background_executor().now();
+        let swipe = self.swipe_ui_mut(surface);
+        if !swipe.machine.pulling()
+            || (position - swipe.pointer).magnitude() < f64::from(POINTER_LEFT)
+        {
+            return;
+        }
+        swipe.cancel(at);
+        if super::motion::interface_animations_off() {
+            swipe.machine.skip_spring();
+        }
+        self.notify_swipe(surface, cx);
     }
 
     /// One wheel event. Returns whether the list must not see it.
@@ -229,7 +308,9 @@ impl QuillApp {
             return false;
         };
         let at = cx.background_executor().now();
-        let now = self.swipe_ui_mut(surface).now(at);
+        let swipe = self.swipe_ui_mut(surface);
+        let now = swipe.now(at);
+        swipe.pointer = event.position;
         if !inside || !focused(window) {
             // The pointer left, so the end will not come here
             // (`QEvent::Leave`); a window without the focus swipes not at

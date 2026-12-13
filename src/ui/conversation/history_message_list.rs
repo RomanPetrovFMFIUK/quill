@@ -486,6 +486,7 @@ impl QuillApp {
                 WallpaperSeat::Window => None,
             })
             .child(self.landing_scroll_watch(cx))
+            .child(swipe.listen)
             .child(super::history_fx::reveal_viewport(
                 reveal,
                 MessageScroller::new(id, self.history.scroller.clone(), move |ix, window, cx| {
@@ -732,7 +733,7 @@ impl QuillApp {
             )
             .children(pull_indicator)
             .child(pull_listener)
-            .child(swipe)
+            .child(swipe.over)
             .children(date_pill)
             .child(self.history_width_probe(cx))
             // tdesktop's corner "@" / heart buttons.
